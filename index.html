@@ -141,6 +141,24 @@ tbody tr:hover{background:#f7fbfe}
 #cashReportStatus{margin:8px 0 0}
 #cashReportStatus:empty{display:none}
 @media print{.cash-book-footer{position:static}}
+/* Cash and bank worksheet */
+.payment-sheet{margin:12px 0;border:1px solid #65758a;border-radius:8px;overflow:auto}
+.payment-sheet:focus-visible{outline:3px solid #0a92a6}
+.payment-sheet table{min-width:825px;font-variant-numeric:tabular-nums}
+.payment-sheet th,.payment-sheet td{padding:5px;border:1px solid #65758a;text-align:center;white-space:nowrap;color:#18223a}
+.payment-sheet thead th{background:#cdd2da}
+.payment-sheet thead th:first-child,.payment-sheet tfoot th,.payment-sheet tfoot td{background:#fff16c}
+.payment-sheet .sheet-cash{background:#ffc36b;font-weight:700}
+.payment-sheet #bankMemoLines td:nth-last-child(2){background:#fff7a9}
+.payment-sheet .sheet-available{background:#ade0a5}
+.payment-sheet .sheet-remaining{background:#ffc36b}
+.payment-sheet .sheet-overdrawn{background:#ffd4d8;color:#941a2c}
+.payment-sheet input{width:100%;min-width:116px;padding:6px 7px;border-radius:4px}
+.payment-sheet [data-bank-name]{min-width:135px}
+.payment-sheet [data-reference]{min-width:140px}
+.payment-sheet [data-amount]{background:#eff9ed;text-align:right}
+.payment-sheet button{padding:5px 8px}
+.payment-sheet .sheet-type{display:block;font-size:11px;font-weight:700}
 </style>
 </head>
 <body>
@@ -174,6 +192,7 @@ tbody tr:hover{background:#f7fbfe}
 </section>
 
 <div id="staff" class="hidden">
+<p id="payoutBalanceNotice" class="err hidden" role="status"></p>
 <nav id="nav">
 <button data-page="dashboard" class="active">Dashboard</button>
 <button data-page="sales">Riyal Sales</button>
@@ -284,7 +303,10 @@ tbody tr:hover{background:#f7fbfe}
 </div>
 <fieldset id="purchaseBankField" class="hidden" disabled>
 <legend>Bank Payments</legend>
-<div id="purchaseBankLines"></div>
+<div class="payment-sheet" role="region" aria-label="Riyal Buy bank payments" tabindex="0">
+<table><thead><tr><th scope="col">Bank</th><th scope="col">BDT</th><th scope="col">Recipient / Reference</th><th scope="col">Action</th></tr></thead>
+<tbody id="purchaseBankLines"></tbody></table>
+</div>
 <button type="button" class="secondary" id="addPurchaseBank">+ Add Bank</button>
 </fieldset>
 <p id="purchasePreview" aria-live="polite"></p>
@@ -295,7 +317,7 @@ tbody tr:hover{background:#f7fbfe}
 <p id="purchaseStatus" role="status"></p>
 <details class="card">
 <summary><strong>Bank Payment Memo</strong></summary>
-<p class="muted">Save confirmed bank payments against an earlier Cash In deposit, or print a memo.</p>
+<p class="muted">Enter Cash and Bank payouts in BDT. Select an earlier Cash In to see the remaining SAR and save the payout.</p>
 <p id="bankMemoSetup" class="err hidden" role="status"></p>
 <form id="bankMemoForm">
 <div class="grid">
@@ -307,8 +329,19 @@ tbody tr:hover{background:#f7fbfe}
  <label>Previous Cash In (SAR)<select id="bankMemoDeposit"></select></label>
  <label>Rate (BDT/SAR)<input id="bankMemoRate" type="number" min="0.0001" step="0.0001" max="99999999.9999"></label>
 </div>
-<div id="bankMemoLines"></div>
+<div class="payment-sheet" role="region" aria-label="Cash and bank payout sheet" tabindex="0">
+<table aria-label="Cash and bank payout sheet">
+<thead>
+<tr><th scope="col">Cash / Bank</th><th scope="col">BD</th><th scope="col">RATE</th><th scope="col">SR</th><th scope="col">BALANCE</th><th scope="col" colspan="2">Recipient / Reference</th></tr>
+<tr><th scope="row" colspan="4" id="bankSheetAccount">Select Customer</th><th scope="col">JOMA (SAR)</th><th scope="col" colspan="2">TOTAL BALANCE (SAR)</th></tr>
+<tr><td colspan="4">Available from the selected Cash In</td><td id="bankSheetDeposit" class="sheet-available">—</td><td colspan="2" id="bankSheetBalance" class="sheet-remaining">—</td></tr>
+</thead>
+<tbody id="bankMemoLines"></tbody>
+<tfoot><tr><th scope="row">Total</th><td id="bankSheetBdt">—</td><td id="bankSheetRate">—</td><td id="bankSheetSar">—</td><td id="bankSheetRunning">—</td><td colspan="2"></td></tr></tfoot>
+</table>
+</div>
 <div class="actions">
+<button type="button" class="secondary" id="addMemoCash">+ Add Cash</button>
 <button type="button" class="secondary" id="addMemoBank">+ Add Bank</button>
 <button type="submit">Print / PDF Bank Memo</button>
 <button type="button" class="secondary" id="shareBankMemo">Share on WhatsApp</button>
@@ -649,7 +682,9 @@ async function readCustomerCashDeposits(accountId){
  for(let offset=0;;offset+=pageSize){
   const {data,error}=await db.rpc("read_customer_cash_deposits",{p_customer_id:accountId})
    .order("entry_date").order("id").range(offset,offset+pageSize-1);
-  if(error?.code==="PGRST202"||error?.code==="42883")return [];
+  if(error?.code==="PGRST202"||error?.code==="42883"){
+   throw Error("Customer deposits are unavailable. Ask an admin to check read_customer_cash_deposits in Supabase.");
+  }
   if(error)throw error;
   rows.push(...data);
   if(data.length<pageSize)return rows;
@@ -672,7 +707,7 @@ function purchaseMethod(purchase){
 }
 function purchaseDescription(purchase){
  if(purchase.dutyPayout)return [
-  "Bank payout from deposit",purchaseMethod(purchase),
+  "Payout from deposit",purchaseMethod(purchase),
   fmtSar(purchase.used_sar)+" SAR used",purchase.notes
  ].filter(Boolean).join(" · ");
  const difference=purchaseDifference(purchase);
@@ -725,6 +760,9 @@ function dutyLedgerEntry(row){
 
 async function readAccountPurchases(accountId){
  const [purchases,payouts]=await Promise.all([readPurchases(accountId),readDutyPayouts(accountId)]);
+ if(!payouts.ready){
+  throw Error("Bank payouts are unavailable. Ask an admin to check duty_bank_payouts in Supabase.");
+ }
  return {...purchases,rows:[...purchases.rows,...payouts.rows.map(dutyLedgerEntry)]};
 }
 
@@ -752,6 +790,9 @@ sarSales=ss;sarPayments=sp;
 purchaseList=purchases.rows;
 dutyPayoutList=dutyPayouts.rows;
 dutyPayoutsReady=dutyPayouts.ready;
+const payoutNotice=$("payoutBalanceNotice");
+payoutNotice.classList.toggle("hidden",dutyPayoutsReady);
+payoutNotice.textContent=dutyPayoutsReady?"":"Bank payouts are unavailable. SAR customer balances may be incomplete.";
  cashList=[...c,...purchaseCashEntries()].sort((a,b)=>b.entry_date.localeCompare(a.entry_date)
  ||cashTransactionTime(b).localeCompare(cashTransactionTime(a))
  ||String(b.created_at??"").localeCompare(String(a.created_at??"")));
@@ -1190,46 +1231,50 @@ function formatBankCents(cents){
  return (cents/100n).toString()+"."+String(cents%100n).padStart(2,"0");
 }
 
-function addBankLine(host,line={}){
- if(host.children.length>=50)return;
- const field=document.createElement("fieldset");
- field.innerHTML=`<legend>Bank Payment</legend><div class="grid">
- <label>Bank<select data-bank required></select></label>
- <label data-other-label class="hidden">Other Bank Name<input data-other-bank maxlength="100" required disabled></label>
- <label>Amount (BDT)<input data-amount type="number" min="${host.id==="bankMemoLines"?"0.01":"0"}"
-  max="999999999999999.99" step="0.01" required></label>
- <label>Recipient / Reference<input data-reference maxlength="120"></label>
- </div><button type="button" class="secondary" data-remove-bank>Remove Bank</button>`;
- const bank=field.querySelector("[data-bank]");
- bank.innerHTML=bankOptions;
- bank.value=bangladeshBanks.includes(line.bank_name)?line.bank_name:line.bank_name?"other":"";
- field.querySelector("[data-other-bank]").value=bank.value==="other"?line.bank_name:"";
- field.querySelector("[data-amount]").value=line.amount_bdt??"";
- field.querySelector("[data-reference]").value=line.reference??"";
- host.appendChild(field);
+const PAYMENT_LINE_LIMIT=50;
+
+function addBankLine(host,line={},isCash=false){
+ if(host.children.length>=PAYMENT_LINE_LIMIT)return;
+ const isMemo=host.id==="bankMemoLines";
+ const row=document.createElement("tr");
+ row.dataset.cash=String(isCash);
+ row.innerHTML=`<td class="${isCash?"sheet-cash":""}">${isCash?"CASH":
+  '<span class="sheet-type">BANK</span><input data-bank-name aria-label="Bank name" placeholder="Type bank name" maxlength="100">'}</td>
+ <td><input data-amount aria-label="Amount (BDT)" type="number" min="${isMemo?"0.01":"0"}" max="999999999999999.99" step="0.01"></td>
+ ${isMemo?'<td data-line-rate>—</td><td data-line-sar>—</td><td data-line-balance>—</td>':""}
+ <td><input data-reference aria-label="Recipient or reference" placeholder="Optional" maxlength="120"></td>
+ <td><button type="button" class="secondary" data-remove-bank aria-label="Remove payment row">Remove</button></td>`;
+ if(!isCash)row.querySelector("[data-bank-name]").value=line.bank_name??"";
+ row.querySelector("[data-amount]").value=line.amount_bdt??"";
+ row.querySelector("[data-reference]").value=line.reference??"";
+ host.appendChild(row);
  syncBankLineFields(host);
 }
 
 function syncBankLineFields(host){
  for(const row of host.children){
-  const other=row.querySelector("[data-bank]").value==="other";
-  row.querySelector("[data-other-label]").classList.toggle("hidden",!other);
-  row.querySelector("[data-other-bank]").disabled=!other;
+  const bank=row.querySelector("[data-bank-name]");
+  const amount=row.querySelector("[data-amount]");
+  const reference=row.querySelector("[data-reference]");
+  const active=Boolean(amount.value||amount.validity.badInput||bank?.value.trim()||reference.value.trim());
+  amount.required=active;
+  if(bank)bank.required=active;
   row.querySelector("[data-remove-bank]").disabled=host.children.length===1;
  }
- $(host.id==="bankMemoLines"?"addMemoBank":"addPurchaseBank").disabled=host.children.length>=50;
+ const atLimit=host.children.length>=PAYMENT_LINE_LIMIT;
+ $(host.id==="bankMemoLines"?"addMemoBank":"addPurchaseBank").disabled=atLimit;
+ if(host.id==="bankMemoLines")$("addMemoCash").disabled=atLimit;
 }
 
 function readBankLines(host){
  let cents=0n;
  const lines=[];
  for(const row of host.children){
-  const selected=row.querySelector("[data-bank]").value;
-  const bank=selected==="other"?row.querySelector("[data-other-bank]").value.trim():selected;
   const amount=row.querySelector("[data-amount]");
-  if(!bank||!amount.validity.valid)return null;
+  if(!amount.required&&!amount.value&&!amount.validity.badInput)continue;
+  const bank=row.dataset.cash==="true"?"CASH":row.querySelector("[data-bank-name]").value.trim();
   const match=/^([0-9]{1,15})(?:[.]([0-9]{1,2}))?$/.exec(amount.value);
-  if(!match)return null;
+  if(!bank||!amount.validity.valid||!match)return null;
   const fixed=match[1]+"."+(match[2]||"").padEnd(2,"0");
   cents+=BigInt(fixed.replace(".",""));
   lines.push({bank_name:bank,amount_bdt:fixed,reference:row.querySelector("[data-reference]").value.trim()});
@@ -1987,99 +2032,85 @@ $("partyForm").querySelector(".grid").prepend(accountTypeWrap);
 const customerSection=document.createElement("section");customerSection.id="customers";customerSection.className="card page hidden";
 customerSection.innerHTML=`<h2>Customer Management</h2><p class="muted">Customer ID is the database account ID, not the login ID.</p><button type="button" id="addCustomer">+ Add Customer</button><div id="customerFormHost"></div><div class="tablewrap"><table><thead><tr><th>Name</th><th>Customer ID</th><th>Phone</th><th>Current Due</th><th>Action</th></tr></thead><tbody id="customerAccountRows"></tbody></table></div>`;
 $("staff").appendChild(customerSection);
-// Bangladesh Bank scheduled-bank directory: https://www.bb.org.bd/en/index.php/links/links/9
-const bangladeshBanks = [
- "AB Bank PLC",
- "Agrani Bank PLC",
- "Al-Arafah Islami Bank PLC",
- "Bangladesh Commerce Bank Limited",
- "Bangladesh Development Bank PLC",
- "Bangladesh Krishi Bank",
- "Bank Al-Falah Limited",
- "Bank Asia PLC",
- "BASIC Bank PLC. (Bangladesh Small Industries and Commerce Bank PLC.)",
- "Bengal Commercial Bank PLC",
- "BRAC Bank PLC",
- "Citibank N.A",
- "Citizens Bank PLC",
- "City Bank PLC",
- "Commercial Bank of Ceylon Limited",
- "Community Bank Bangladesh PLC",
- "Dhaka Bank PLC",
- "Dutch-Bangla Bank PLC",
- "Eastern Bank PLC",
- "Export Import Bank of Bangladesh PLC",
- "First Security Islami Bank PLC",
- "Global Islami Bank PLC",
- "Habib Bank Ltd",
- "ICB Islamic Bank Ltd",
- "IFIC Bank PLC",
- "Islami Bank Bangladesh PLC",
- "Jamuna Bank PLC",
- "Janata Bank PLC",
- "Meghna Bank PLC",
- "Mercantile Bank PLC",
- "Midland Bank Limited",
- "Modhumoti Bank PLC",
- "Mutual Trust Bank PLC",
- "National Bank of Pakistan",
- "National Bank PLC",
- "National Credit and Commerce Bank PLC",
- "NRB Bank PLC",
- "NRBC Bank PLC",
- "One Bank PLC",
- "Padma Bank PLC",
- "Prime Bank PLC",
- "Probashi Kollyan Bank",
- "Pubali Bank PLC",
- "Rajshahi Krishi Unnayan Bank",
- "Rupali Bank PLC",
- "Sammilito Islami Bank PLC",
- "SBAC Bank PLC",
- "Shahjalal Islami Bank PLC",
- "Shimanto Bank PLC",
- "Social Islami Bank PLC",
- "Sonali Bank PLC",
- "Southeast Bank PLC",
- "Standard Chartered Bank",
- "Standard Bank PLC",
- "State Bank of India",
- "The Hong Kong and Shanghai Banking Corporation. Ltd",
- "The Premier Bank PLC",
- "Trust Bank PLC",
- "Union Bank PLC",
- "United Commercial Bank PLC",
- "Uttara Bank PLC",
- "Woori Bank"
-];
-const bankOptions='<option value="">Select a Bank</option>'+
- bangladeshBanks.map(bank=>`<option value="${esc(bank)}">${esc(bank)}</option>`).join("")+
- '<option value="other">Other Bank</option>';
 const purchaseBankLines=$("purchaseBankLines");
 const bankMemoLines=$("bankMemoLines");
+let editingBankPayout=null;
+let pendingBankPayout=null;
+let savingBankPayout=false;
+
+function resetBankSheetRows(lines=[]){
+ bankMemoLines.replaceChildren();
+ for(const line of lines)addBankLine(bankMemoLines,line,line.bank_name==="CASH");
+ for(let i=lines.length?0:2;i>0;i--)addBankLine(bankMemoLines,{},true);
+ for(let i=Math.max(lines.length?1:0,5-bankMemoLines.children.length);i>0;i--){
+  addBankLine(bankMemoLines);
+ }
+}
+
+function bankSheetAvailable(deposit){
+ return roundSar(n(deposit.amount_sar)-dutyPayoutList
+  .filter(row=>row.deposit_id===String(deposit.id)&&row.id!==editingBankPayout?.id)
+  .reduce((sum,row)=>sum+n(row.used_sar),0));
+}
+
 function updateBankMemoTotal(){
  syncBankLineFields(bankMemoLines);
+ const customerId=$("bankMemoCustomer").value;
+ const customer=partyList.find(row=>row.id===customerId);
+ const deposit=cashDepositsFor(customerId).find(row=>String(row.id)===$("bankMemoDeposit").value);
+ const rate=$("bankMemoRate");
+ const rateUnits=rate.validity.valid&&Number.isFinite(rate.valueAsNumber)
+  ?BigInt(Math.round(rate.valueAsNumber*10000)):0n;
+ // Match the payout RPC by rounding the BDT sum divided by the rate to four SAR decimals.
+ const toSar=cents=>Number((cents*1000000n+rateUnits/2n)/rateUnits)/10000;
+ let runningCents=0n;
+ for(const row of bankMemoLines.children){
+  const amount=row.querySelector("[data-amount]");
+  const hasAmount=amount.validity.valid&&/^\d{1,15}(?:\.\d{1,2})?$/.test(amount.value);
+  const [whole,fraction=""]=amount.value.split(".");
+  const cents=hasAmount?BigInt(whole+fraction.padEnd(2,"0")):0n;
+  runningCents+=cents;
+  row.querySelector("[data-line-rate]").textContent=rateUnits?fmtBuyRate(rate.value):"—";
+  row.querySelector("[data-line-sar]").textContent=rateUnits&&hasAmount?fmtSar(toSar(cents)):"—";
+  row.querySelector("[data-line-balance]").textContent=rateUnits&&hasAmount?fmtSar(toSar(runningCents)):"—";
+ }
  const payment=readBankLines(bankMemoLines);
- $("bankMemoTotal").textContent=payment?"Total: "+fmt(formatBankCents(payment.cents))+" BDT":"";
+ const available=deposit?bankSheetAvailable(deposit):null;
+ const used=rateUnits?toSar(runningCents):null;
+ const remaining=available!==null&&used!==null?roundSar(available-used):null;
+ $("bankSheetAccount").textContent=[customer?.name||"Select Customer",$("bankMemoDate").value].filter(Boolean).join(" · ");
+ $("bankSheetDeposit").textContent=available===null?"—":fmtSar(available);
+ $("bankSheetBalance").textContent=remaining===null?"—":fmtSar(remaining);
+ $("bankSheetBalance").classList.toggle("sheet-overdrawn",remaining!==null&&remaining<0);
+ $("bankSheetBdt").textContent=runningCents?fmt(formatBankCents(runningCents)):"—";
+ $("bankSheetRate").textContent=rateUnits?fmtBuyRate(rate.value):"—";
+ $("bankSheetSar").textContent=used===null?"—":fmtSar(used);
+ $("bankSheetRunning").textContent=$("bankSheetSar").textContent;
+ $("bankMemoTotal").textContent=payment?"Total: "+fmt(formatBankCents(payment.cents))+" BDT"+
+  (used===null?"":" · "+fmtSar(used)+" SAR")+
+  (remaining===null?"":" · Remaining: "+fmtSar(remaining)+" SAR"):"";
 }
+
 $("addPurchaseBank").onclick=()=>{addBankLine(purchaseBankLines);updatePurchaseBankFields();previewPurchase();};
 $("addMemoBank").onclick=()=>{addBankLine(bankMemoLines);updateBankMemoTotal();};
+$("addMemoCash").onclick=()=>{addBankLine(bankMemoLines,{},true);updateBankMemoTotal();};
 for(const host of [purchaseBankLines,bankMemoLines]){
  host.onclick=event=>{
   const button=event.target.closest("[data-remove-bank]");
   if(!button||host.children.length<=1)return;
-  button.closest("fieldset").remove();
+  button.closest("tr").remove();
   if(host===purchaseBankLines){updatePurchaseBankFields();previewPurchase();}
   else updateBankMemoTotal();
  };
 }
 $("bankMemoForm").addEventListener("input",updateBankMemoTotal);
+$("bankMemoDeposit").addEventListener("change",updateBankMemoTotal);
 function showDraftBankMemo(share){
  if(!$("bankMemoForm").reportValidity())return;
  const customer=partyList.find(row=>row.id===$("bankMemoCustomer").value&&row.party_type==="customer");
  const payment=readBankLines(bankMemoLines);
  if(!customer||!payment){
-  $("bankMemoStatus").textContent="Select a customer and complete each bank name and BDT amount.";
+  $("bankMemoStatus").textContent="Select a customer and complete the BDT amount and bank name for each entry.";
   return;
  }
  try{
@@ -2094,10 +2125,7 @@ $("bankMemoForm").addEventListener("submit",event=>{
  showDraftBankMemo(false);
 });
 $("shareBankMemo").onclick=()=>showDraftBankMemo(true);
-addBankLine(bankMemoLines);
-let editingBankPayout=null;
-let pendingBankPayout=null;
-let savingBankPayout=false;
+resetBankSheetRows();
 
 function renderBankMemoDeposits(){
  const customerId=$("bankMemoCustomer").value;
@@ -2106,12 +2134,11 @@ function renderBankMemoDeposits(){
  const deposits=cashDepositsFor(customerId);
  select.replaceChildren(new Option("Print only / select a deposit",""));
  for(const deposit of deposits){
-  const committed=dutyPayoutList.filter(row=>row.deposit_id===String(deposit.id))
-   .reduce((sum,row)=>sum+n(row.used_sar),0);
-  const free=roundSar(n(deposit.amount_sar)-committed);
+  const free=bankSheetAvailable(deposit);
   select.add(new Option(deposit.entry_date+" · "+fmtSar(free)+" SAR unused",String(deposit.id)));
  }
  if(deposits.some(entry=>String(entry.id)===old))select.value=old;
+ updateBankMemoTotal();
 
  const host=$("savedBankMemos");
  host.replaceChildren();
@@ -2160,8 +2187,7 @@ function openBankPayoutEdit(row){
  $("bankMemoDate").value=row.payout_date;
  $("bankMemoRate").value=row.rate_bdt;
  $("bankMemoNotes").value=row.notes;
- bankMemoLines.replaceChildren();
- for(const bank of row.bank_lines)addBankLine(bankMemoLines,bank);
+ resetBankSheetRows(row.bank_lines);
  $("bankMemoCustomer").disabled=true;
  $("bankMemoDeposit").disabled=true;
  $("saveBankMemo").textContent="Update Confirmed Payout";
@@ -2178,8 +2204,8 @@ function resetBankPayoutDraft(){
  $("bankMemoDate").value=today();
  $("bankMemoRate").value="";
  $("bankMemoNotes").value="";
- bankMemoLines.replaceChildren();
- addBankLine(bankMemoLines);
+ resetBankSheetRows();
+ renderBankMemoDeposits();
  $("saveBankMemo").textContent="Save Confirmed Payout";
  $("cancelBankMemoEdit").classList.add("hidden");
  updateBankMemoTotal();
@@ -2198,7 +2224,17 @@ $("saveBankMemo").onclick=async()=>{
  const depositId=$("bankMemoDeposit").value;
  const rate=$("bankMemoRate").value;
  if(!payment||!depositId||!rate){
-  status.textContent="Select a Cash In deposit and enter a rate and bank amounts.";
+  status.textContent="Select a Cash In deposit and enter a rate and payout amounts.";
+  return;
+ }
+ const deposit=cashDepositsFor($("bankMemoCustomer").value)
+  .find(row=>String(row.id)===depositId);
+ if(!deposit||$("bankMemoDate").value<deposit.entry_date){
+  status.textContent="Use a payout date on or after the selected Cash In.";
+  return;
+ }
+ if($("bankSheetBalance").classList.contains("sheet-overdrawn")){
+  status.textContent="The payout exceeds the available SAR from this Cash In.";
   return;
  }
  const payload={
