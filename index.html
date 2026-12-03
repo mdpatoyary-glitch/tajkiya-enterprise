@@ -889,17 +889,6 @@ function purchaseMemoCells(purchase){
   purchasePayoutText(difference,purchase.rate_bdt)];
 }
 
-function purchaseMemoRow(purchase){
- const cells=purchaseMemoCells(purchase).map(value=>esc(value));
- if(purchase.bank_payments?.length){
-  const details=purchase.bank_payments.map(line=>
-   esc(line.bank_name)+" · "+esc(fmt(line.amount_bdt))+" BDT"+(line.reference?" · "+esc(line.reference):""));
-  details.push(...[purchase.payment_reference,purchase.notes].filter(Boolean).map(esc));
-  cells[2]=details.join("<br>");
- }
- return "<tr>"+cells.map(value=>"<td>"+value+"</td>").join("")+"</tr>";
-}
-
 function renderPurchaseRows(){
  const rows=filteredPurchases();
  $("purchaseRows").innerHTML=rows.map(purchase=>`<tr>
@@ -936,64 +925,6 @@ function memoWhatsAppNumber(value){
  if(!/^(?:\+|00)?[0-9 ()-]+$/.test(text))return "";
  const digits=text.replace(/\D/g,"").replace(/^00/,"");
  return /^[1-9][0-9]{7,14}$/.test(digits)?digits:"";
-}
-
-function drawMemoImage(view,memo,businessNumber){
- if(memo.sheet)return drawBankMemoSheetImage(view,memo,businessNumber);
- const canvas=view.document.createElement("canvas");
- const context=canvas.getContext("2d");
- const width=1000, margin=48, textWidth=width-2*margin;
- const lines=[];
- let cursor=57;
- function add(text,size=26,bold=false,color="#18314d"){
-  const font=(bold?"bold ":"")+size+"px system-ui, sans-serif";
-  context.font=font;
-  const write=value=>{
-   lines.push({value,font,color,y:cursor});
-   cursor+=Math.ceil(size*1.45);
-  };
-  for(const paragraph of String(text??"").split(/\r?\n/)){
-   let line="";
-   for(const word of paragraph.trim().split(/\s+/)){
-    const combined=line?line+" "+word:word;
-    if(context.measureText(combined).width<=textWidth){line=combined;continue;}
-    if(line)write(line);
-    line="";
-    for(const character of word){
-     if(line&&context.measureText(line+character).width>textWidth){write(line);line="";}
-     line+=character;
-    }
-   }
-   if(line)write(line);
-  }
- }
- add("Tajkiya Enterprise",40,true,"#102b4e");
- add(memo.title,32,true,"#086c52");
- add(memo.customer+"  ·  "+memo.date,26,true);
- if(businessNumber)add("Business WhatsApp: +"+businessNumber,24);
- if(memo.reference)add("Reference: "+memo.reference,22);
- cursor+=18;
- for(const section of memo.sections){
-  if(section.title)add(section.title,27,true);
-  for(const line of section.lines)add(line);
-  cursor+=16;
-  if(cursor>15800)throw Error("This memo is too long for one image. Filter by date or share individual entries.");
- }
- for(const line of memo.totals??[])add(line,27,true,"#086c52");
- if(memo.notes){cursor+=10;add("Notes: "+memo.notes);}
- canvas.width=width;
- canvas.height=cursor+48;
- context.fillStyle="#fff";
- context.fillRect(0,0,canvas.width,canvas.height);
- context.fillStyle="#086c52";
- context.fillRect(0,0,width,12);
- context.textBaseline="top";
- for(const line of lines){
-  context.font=line.font;
-  context.fillStyle=line.color;
-  context.fillText(line.value,margin,line.y);
- }
- return memoPngFile(view,canvas,memo.filename);
 }
 
 function memoPngFile(view,canvas,filename){
@@ -1045,7 +976,7 @@ function openMemoShare(memo,view=window){
   const number=memoWhatsAppNumber(business.value);
   if(business.value.trim()&&!number)throw Error("Enter a valid business WhatsApp number with its country code.");
   preference(businessKey,business.value.trim());
-  return drawMemoImage(view,memo,number);
+  return drawMemoSheetImage(view,memo,number);
  }
  dialog.querySelector("[data-share]").onclick=async()=>{
   try{
@@ -1086,33 +1017,29 @@ function openMemoShare(memo,view=window){
  dialog.showModal();
 }
 
-function purchaseShareMemo(rows){
- if(!rows.length)throw Error("Select a purchase to share.");
- if(rows.some(row=>row.party_id!==rows[0].party_id))throw Error("Choose a single customer before sharing a memo.");
- const customer=partyList.find(account=>account.id===rows[0].party_id);
- const ordered=[...rows].sort((a,b)=>a.purchase_date.localeCompare(b.purchase_date));
- return {
-  title:"Riyal Buy Memo",filename:"Tajkiya-Riyal-Buy-Memo",
-  customer:customer?.name||partyName(rows[0].party_id),customerId:rows[0].party_id,phone:customer?.phone,
-  date:[...new Set([ordered[0].purchase_date,ordered.at(-1).purchase_date])].join(" to "),
-  reference:ordered.length===1?ordered[0].id:"",
-  totals:ordered.length>1?[
-   "Total SAR received: "+fmt(ordered.reduce((sum,row)=>sum+n(row.amount_sar),0))+" SAR",
-   "Total purchase value: "+fmt(ordered.reduce((sum,row)=>sum+Math.round(n(row.total_bdt)*100),0)/100)+" BDT",
-   "Total paid: "+fmt(ordered.reduce((sum,row)=>sum+Math.round(purchasePaid(row)*100),0)/100)+" BDT"
-  ]:[],
-  sections:ordered.map(row=>{
-   const [date,,method,sar,rate,value,paid,balance]=purchaseMemoCells(row);
-   const details=row.bank_payments?.length?[
-    ...row.bank_payments.map(line=>line.bank_name+" · "+fmt(line.amount_bdt)+" BDT"+(line.reference?" · "+line.reference:"")),
-    ...[row.payment_reference,row.notes].filter(Boolean)
-   ]:[method];
-   return {title:date,lines:[
-    "SAR received: "+sar+" SAR  ·  Rate: "+rate+" BDT/SAR",
-    "Purchase value: "+value+" BDT  ·  Paid: "+paid+" BDT",balance,...details
-   ]};
-  })
- };
+function buildPurchaseMemo(rows){
+ if(!rows.length)throw Error("Select a purchase.");
+ const ordered=[...rows].sort((a,b)=>a.purchase_date.localeCompare(b.purchase_date)||
+  (a.created_at||"").localeCompare(b.created_at||""));
+ const customerId=ordered.every(row=>row.party_id===ordered[0].party_id)?ordered[0].party_id:null;
+ const customer=partyList.find(account=>account.id===customerId);
+ const sheets=ordered.map(row=>{
+  const paid=purchasePaid(row);
+  // Old purchases may only have a single method or bank name.
+  const lines=row.bank_payments?.length?row.bank_payments:paid?[{
+   bank_name:row.bank_name||row.payment_method||"PAYMENT",
+   amount_bdt:paid.toFixed(2),reference:row.payment_reference||""
+  }]:[];
+  const payment={lines,cents:bankMemoCents(paid.toFixed(2))};
+  return bankMemoSheet({name:partyName(row.party_id),id:row.party_id},row.purchase_date,row.notes,payment,{
+   rate:row.rate_bdt,purchase:{
+    received:n(row.amount_sar),value:n(row.total_bdt),reference:row.id,
+    difference:purchaseDifference(row),paymentReference:row.bank_payments?.length?row.payment_reference:""
+   }
+  }).sheet;
+ });
+ return {title:"Riyal Buy Memo",filename:"Tajkiya-Riyal-Buy-Memo",
+  customer:customerId?partyName(customerId):"Multiple Customers",customerId,phone:customer?.phone,sheets};
 }
 
 const bankMemoWidths=[16,14,13,14,14,13,16];
@@ -1134,13 +1061,14 @@ function bankMemoCents(amount){
  return BigInt(whole+fraction.padEnd(2,"0"));
 }
 
-function bankMemoSheet(customer,date,notes,payment,{rate,settlement,available,usedSar}){
+function bankMemoSheet(customer,date,notes,payment,{rate,settlement,available,usedSar,purchase}){
  const due=settlement===SAR_DUE_PAYOUT;
  const rateUnits=bankMemoRateUnits(rate);
  const rateText=rateUnits?fmtBuyRate(rate):"";
  const totalSar=usedSar??(rateUnits?bankMemoSar(payment.cents,rateUnits):null);
  const joma=due?0:available;
- const totalBalance=totalSar===null||joma==null?"":fmtSar(due?totalSar:roundSar(joma-totalSar));
+ const totalBalance=purchase?fmtSar(payoutDifferenceSr(purchase.difference,rate)):
+  totalSar===null||joma==null?"":fmtSar(due?totalSar:roundSar(joma-totalSar));
  const amount=value=>value==null?"":fmtSar(value);
  const totalBdt=fmt(formatBankCents(payment.cents));
  const cell=(text="",fill="",detail="")=>({text,fill,detail});
@@ -1171,23 +1099,30 @@ function bankMemoSheet(customer,date,notes,payment,{rate,settlement,available,us
     cell(rateText),
     cell(rateUnits?line?amount(bankMemoSar(cents,rateUnits)):"0":""),
     cell(rateUnits?line?amount(bankMemoSar(running,rateUnits)):"0":""),
-    cell("",firstBodyRow?"":color.yellow),
+    cell(purchase&&firstBodyRow?amount(purchase.received):"",firstBodyRow?"":color.yellow),
     cell(jomaLabels[rows.length-2]||"",color.yellow)
    ]);
   }
  }
  rows.push([cell("TOTAL",color.yellow),cell(totalBdt,color.yellow),cell(rateText),cell(amount(totalSar)),
-  cell(amount(totalSar)),cell(amount(joma)),cell()]);
+  cell(amount(totalSar)),cell(amount(purchase?purchase.received:joma)),cell()]);
  return {
   title:"Bank Payment Memo",filename:"Tajkiya-Bank-Payment-Memo",customer:customer.name,
-  customerId:customer.id,phone:customer.phone,date,notes:payoutMemoNotes(notes,settlement),
-  sheet:{rows,note:due?"TOTAL BALANCE shows SAR charged on this payout.":
-   joma==null?"JOMA and TOTAL BALANCE are available when a Cash In is selected.":
-   "TOTAL BALANCE shows the unused SAR from the selected Cash In after this payout."}
+  customerId:customer.id,phone:customer.phone,date,
+  sheet:{rows,notes:purchase?[
+   "Purchase value: "+fmt(purchase.value)+" BDT · "+purchasePayoutText(purchase.difference,rate),
+   purchase.reference?"Reference: "+purchase.reference:"",
+   purchase.paymentReference,notes
+  ].filter(Boolean):[
+   due?"TOTAL BALANCE shows SAR charged on this payout.":
+    joma==null?"JOMA and TOTAL BALANCE are available when a Cash In is selected.":
+    "TOTAL BALANCE shows the unused SAR from the selected Cash In after this payout.",
+   payoutMemoNotes(notes,settlement)
+  ].filter(Boolean)}
  };
 }
 
-function drawBankMemoSheetImage(view,memo,businessNumber){
+function drawMemoSheetImage(view,memo,businessNumber){
  const canvas=view.document.createElement("canvas");
  const ctx=canvas.getContext("2d");
  const width=1536;
@@ -1212,105 +1147,70 @@ function drawBankMemoSheetImage(view,memo,businessNumber){
  const cellFont="italic bold 30px Arial, sans-serif";
  const detailFont="20px Arial, sans-serif";
  const footerFont="22px Arial, sans-serif";
- const rows=memo.sheet.rows.map(row=>{
-  const cells=row.map(({text,fill,detail},i)=>({fill,
-   main:wrap(text,cellFont,widths[i]-20),details:wrap(detail,detailFont,widths[i]-20)}));
-  const height=Math.max(46,...cells.map(cell=>cell.main.length*34+cell.details.length*24+12));
-  return {cells,height};
+ const sheets=(memo.sheets??[memo.sheet]).map(sheet=>{
+  const rows=sheet.rows.map(row=>{
+   const cells=row.map(({text,fill,detail},i)=>({fill,
+    main:wrap(text,cellFont,widths[i]-20),details:wrap(detail,detailFont,widths[i]-20)}));
+   const height=Math.max(46,...cells.map(cell=>cell.main.length*34+cell.details.length*24+12));
+   return {cells,height};
+  });
+  const footer=[...sheet.notes,businessNumber?"Business WhatsApp: +"+businessNumber:""]
+   .filter(Boolean).flatMap(line=>wrap(line,footerFont,width-44));
+  return {rows,footer,height:rows.reduce((sum,row)=>sum+row.height,0)+footer.length*28+34};
  });
- const footer=[memo.sheet.note,memo.notes,businessNumber?"Business WhatsApp: +"+businessNumber:""]
-  .filter(Boolean).flatMap(line=>wrap(line,footerFont,width-44));
  canvas.width=width;
- canvas.height=rows.reduce((sum,row)=>sum+row.height,2)+footer.length*28+24;
- if(canvas.height>15800)throw Error("This memo is too long for one image. Use Print / PDF.");
+ canvas.height=sheets.reduce((sum,sheet)=>sum+sheet.height,2);
+ if(canvas.height>15800)throw Error("This memo is too long for one image. Filter by date or use Print / PDF.");
  ctx.fillStyle="#fff";
  ctx.fillRect(0,0,canvas.width,canvas.height);
  ctx.strokeStyle="#111";
  ctx.lineWidth=2;
- ctx.textAlign="center";
  ctx.textBaseline="middle";
  let y=1;
- for(const {cells,height} of rows){
-  let x=1;
-  cells.forEach(({fill,main,details},i)=>{
-   const w=widths[i]-(i===cells.length-1?2:0);
-   if(fill){ctx.fillStyle=fill;ctx.fillRect(x,y,w,height);}
-   ctx.strokeRect(x,y,w,height);
-   ctx.fillStyle="#111";
-   let lineY=y+(height-main.length*34-details.length*24)/2;
-   ctx.font=cellFont;
-   for(const text of main){ctx.fillText(text,x+w/2,lineY+17);lineY+=34;}
-   ctx.font=detailFont;
-   for(const text of details){ctx.fillText(text,x+w/2,lineY+12);lineY+=24;}
-   x+=w;
-  });
-  y+=height;
+ for(const {rows,footer} of sheets){
+  ctx.textAlign="center";
+  for(const {cells,height} of rows){
+   let x=1;
+   cells.forEach(({fill,main,details},i)=>{
+    const w=widths[i]-(i===cells.length-1?2:0);
+    if(fill){ctx.fillStyle=fill;ctx.fillRect(x,y,w,height);}
+    ctx.strokeRect(x,y,w,height);
+    ctx.fillStyle="#111";
+    let lineY=y+(height-main.length*34-details.length*24)/2;
+    ctx.font=cellFont;
+    for(const text of main){ctx.fillText(text,x+w/2,lineY+17);lineY+=34;}
+    ctx.font=detailFont;
+    for(const text of details){ctx.fillText(text,x+w/2,lineY+12);lineY+=24;}
+    x+=w;
+   });
+   y+=height;
+  }
+  ctx.font=footerFont;
+  ctx.textAlign="left";
+  for(const text of footer){y+=28;ctx.fillText(text,20,y);}
+  y+=34;
  }
- ctx.font=footerFont;
- ctx.textAlign="left";
- for(const text of footer){y+=28;ctx.fillText(text,20,y);}
  return memoPngFile(view,canvas,memo.filename);
 }
 
 function printPurchaseMemo(rows){
  if(!rows.length)return;
- const preview=window.open("","_blank");
- if(!preview){purchaseStatus.textContent="Allow pop-ups for this site to open the memo.";return;}
- const ordered=[...rows].sort((a,b)=>a.purchase_date.localeCompare(b.purchase_date)||a.created_at.localeCompare(b.created_at));
- const valueCents=ordered.reduce((total,row)=>total+Math.round(n(row.total_bdt)*100),0);
- const paidCents=ordered.reduce((total,row)=>total+Math.round(purchasePaid(row)*100),0);
- const received=ordered.reduce((total,row)=>total+n(row.amount_sar),0);
- const from=ordered[0].purchase_date;
- const to=ordered.at(-1).purchase_date;
- const customer=ordered.every(row=>row.party_id===ordered[0].party_id)?partyName(ordered[0].party_id):"Multiple Customers";
- const differences=ordered.map(row=>payoutDifferenceSr(purchaseDifference(row),row.rate_bdt));
- const srDue=differences.reduce((total,value)=>total+Math.max(0,value),0);
- const unpaid=differences.reduce((total,value)=>total+Math.max(0,-value),0);
- const totals=[
-  ["SAR Received",fmt(received)+" SAR"],
-  ["Purchase Value",fmt(valueCents/100)+" BDT"],
-  ["Amount Paid",fmt(paidCents/100)+" BDT"],
-  ["SR Due on Selected Purchases",fmtSar(srDue)+" SR"],
-  ["Due to Customers on Selected Purchases",fmtSar(unpaid)+" SR"]
- ];
- preview.document.open();
- preview.document.write(`<!doctype html><html lang="en"><head><meta charset="utf-8">
- <meta name="viewport" content="width=device-width, initial-scale=1"><title>Tajkiya Enterprise · Riyal Buy Memo</title>
- <style>
- @page{size:A4 landscape;margin:12mm}body{font:13px system-ui,sans-serif;color:#17314d;margin:20px}
- h1{margin:12px 0 2px;font-size:24px}h2{margin:0;font-size:17px;font-weight:600}
- header{border-bottom:2px solid #b8852d;margin-bottom:16px;padding-bottom:12px}
- table{border-collapse:collapse;width:100%}thead{display:table-header-group}
- th,td{text-align:left;border:1px solid #c2cbd4;padding:8px;overflow-wrap:anywhere}
- thead th,.summary th{background:#edf3f7}tr{break-inside:avoid}tbody td:nth-child(n+4){font-variant-numeric:tabular-nums}
- .summary{width:min(100%,390px);margin:16px 0 0 auto;break-inside:avoid}
- .summary td{text-align:right}.tablewrap{overflow:auto}button{font:inherit;padding:8px 12px}
- @media print{body{margin:0;print-color-adjust:exact;-webkit-print-color-adjust:exact}button{display:none}.tablewrap{overflow:visible}}
- </style></head><body>
- <button type="button" onclick="window.print()">Print / Save as PDF</button>
- <button type="button" id="memoImageShare">Share on WhatsApp</button>
- <p id="memoImageStatus" role="status"></p>
- <header><h1>Tajkiya Enterprise</h1><h2>Riyal Buy Memo</h2>
- <p>${esc(customer)} · ${esc(from===to?from:from+" to "+to)}${ordered.length===1?" · Ref "+esc(ordered[0].id):""}</p></header>
- <div class="tablewrap"><table><thead><tr><th>Date</th><th>Customer</th><th>Method / Bank / Reference</th><th>SAR Received</th>
- <th>Rate (BDT/SAR)</th><th>Value (BDT)</th><th>Paid (BDT)</th><th>Payment Balance</th></tr></thead>
- <tbody>${ordered.map(purchaseMemoRow).join("")}</tbody></table></div>
- <table class="summary" aria-label="Memo totals"><tbody>${totals.map(([label,value])=>
-  `<tr><th scope="row">${esc(label)}</th><td>${esc(value)}</td></tr>`).join("")}</tbody></table>
- </body></html>`);
- preview.document.close();
- preview.document.getElementById("memoImageShare").onclick=()=>{
-  try{openMemoShare(purchaseShareMemo(rows),preview);}
-  catch(error){preview.document.getElementById("memoImageStatus").textContent=error.message;}
- };
- preview.focus();
+ try{
+  printMemoSheet(buildPurchaseMemo(rows));
+  purchaseStatus.textContent="";
+ }catch(error){purchaseStatus.textContent=error.message;}
 }
 
 $("purchaseMemoCustomer").addEventListener("change",renderPurchaseRows);
 $("purchaseMemoDate").addEventListener("input",renderPurchaseRows);
 $("printPurchaseMemo").onclick=()=>printPurchaseMemo(filteredPurchases());
 function sharePurchaseRows(rows){
- try{openMemoShare(purchaseShareMemo(rows));purchaseStatus.textContent="";}
+ try{
+  const memo=buildPurchaseMemo(rows);
+  if(!memo.customerId)throw Error("Choose a single customer before sharing a memo.");
+  openMemoShare(memo);
+  purchaseStatus.textContent="";
+ }
  catch(error){purchaseStatus.textContent=error.message;}
 }
 $("sharePurchaseMemo").onclick=()=>sharePurchaseRows(filteredPurchases());
@@ -1430,40 +1330,44 @@ function updatePurchaseBankFields(){
  paid.value=payment?formatBankCents(payment.cents):"";
 }
 
-function printStandaloneBankMemo(memo){
+function printMemoSheet(memo){
  const preview=window.open("","_blank");
- if(!preview)throw Error("Allow pop-ups for this site to open the bank memo.");
- const [heading,...rows]=memo.sheet.rows;
+ if(!preview)throw Error("Allow pop-ups for this site to open the memo.");
  const tableRow=(row,tag)=>"<tr>"+row.map(({text,fill,detail})=>
   `<${tag}${fill?` style="background:${fill}"`:""}>${esc(text)}${detail?`<small>${esc(detail)}</small>`:""}</${tag}>`
  ).join("")+"</tr>";
- preview.document.open();
- preview.document.write(`<!doctype html><html lang="en"><head><meta charset="utf-8">
- <meta name="viewport" content="width=device-width, initial-scale=1"><title>Tajkiya Enterprise · Bank Payment Memo</title>
- <style>@page{size:A4 landscape;margin:9mm}body{font:14px Arial,sans-serif;color:#111;margin:14px auto;padding:0 12px;max-width:1200px}
- .controls{display:flex;gap:8px;margin-bottom:12px}.controls button{font:inherit;padding:8px 12px}
- .tablewrap{overflow:auto}table{border-collapse:collapse;width:100%;min-width:720px;table-layout:fixed;font-variant-numeric:tabular-nums}
- th,td{border:1px solid #111;padding:5px;text-align:center;overflow-wrap:anywhere;font-size:16px;font-weight:bold;font-style:italic}
- tbody tr{height:29px}thead{display:table-header-group}tr{break-inside:avoid}tfoot{display:table-row-group}
- small{display:block;font-size:11px;font-style:normal;font-weight:normal}
- p{margin:7px 0}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}
- @media print{.controls{display:none}body{margin:0;padding:0;max-width:none}.tablewrap{overflow:visible}
- table{min-width:0}th,td{padding:3px;font-size:10pt}tbody tr{height:21px}small,p{font-size:8pt}}
- </style></head><body>
- <div class="controls">
- <button type="button" onclick="window.print()">Print / Save as PDF</button>
- <button type="button" id="memoImageShare">Share on WhatsApp</button>
- </div>
- <div class="tablewrap"><table aria-label="Bank Payment Memo">
+ const sections=(memo.sheets??[memo.sheet]).map(sheet=>{
+  const [heading,...rows]=sheet.rows;
+  return `<section class="memo-sheet"><div class="tablewrap"><table aria-label="${esc(memo.title)}">
  <colgroup>${bankMemoWidths.map(width=>`<col style="width:${width}%">`).join("")}</colgroup>
  <thead>${tableRow(heading,"th")}</thead>
  <tbody>${rows.slice(0,-1).map(row=>tableRow(row,"td")).join("")}</tbody>
  <tfoot>${tableRow(rows.at(-1),"td")}</tfoot>
  </table></div>
- <p>${esc(memo.sheet.note)}</p>${memo.notes?`<p>${esc(memo.notes)}</p>`:""}
+ ${sheet.notes.map(note=>`<p>${esc(note)}</p>`).join("")}</section>`;
+ }).join("");
+ preview.document.open();
+ preview.document.write(`<!doctype html><html lang="en"><head><meta charset="utf-8">
+ <meta name="viewport" content="width=device-width, initial-scale=1"><title>Tajkiya Enterprise · ${esc(memo.title)}</title>
+ <style>@page{size:A4 landscape;margin:9mm}body{font:14px Arial,sans-serif;color:#111;margin:14px auto;padding:0 12px;max-width:1200px}
+ .controls{display:flex;gap:8px;margin-bottom:12px}.controls button{font:inherit;padding:8px 12px}
+ .memo-sheet+.memo-sheet{margin-top:22px}.tablewrap{overflow:auto}table{border-collapse:collapse;width:100%;min-width:720px;table-layout:fixed;font-variant-numeric:tabular-nums}
+ th,td{border:1px solid #111;padding:5px;text-align:center;overflow-wrap:anywhere;font-size:16px;font-weight:bold;font-style:italic}
+ tbody tr{height:29px}thead{display:table-header-group}tr{break-inside:avoid}tfoot{display:table-row-group}
+ small{display:block;font-size:11px;font-style:normal;font-weight:normal}
+ p{margin:7px 0}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+ @media print{.controls{display:none}body{margin:0;padding:0;max-width:none}.memo-sheet+.memo-sheet{break-before:page;margin:0}.tablewrap{overflow:visible}
+ table{min-width:0}th,td{padding:3px;font-size:10pt}tbody tr{height:21px}small,p{font-size:8pt}}
+ </style></head><body>
+ <div class="controls">
+ <button type="button" onclick="window.print()">Print / Save as PDF</button>
+ ${memo.customerId?`<button type="button" id="memoImageShare">Share on WhatsApp</button>`:""}
+ </div>
+ ${sections}
  </body></html>`);
  preview.document.close();
- preview.document.getElementById("memoImageShare").onclick=()=>openMemoShare(memo,preview);
+ const share=preview.document.getElementById("memoImageShare");
+ if(share)share.onclick=()=>openMemoShare(memo,preview);
  preview.focus();
 }
 
@@ -2264,7 +2168,7 @@ function showDraftBankMemo(share){
    rate:$("bankMemoRate").value,settlement,available:deposit?bankSheetAvailable(deposit):null
   });
   if(share)openMemoShare(memo);
-  else printStandaloneBankMemo(memo);
+  else printMemoSheet(memo);
   $("bankMemoStatus").textContent="";
  }catch(error){$("bankMemoStatus").textContent=error.message;}
 }
@@ -2323,7 +2227,7 @@ function renderBankMemoDeposits(){
      rate:row.rate_bdt,settlement:row.deposit_id,available,usedSar:n(row.used_sar)
     });
     if(share)openMemoShare(memo);
-    else printStandaloneBankMemo(memo);
+    else printMemoSheet(memo);
    }catch(error){$("bankMemoStatus").textContent=error.message;}
   };
   print.onclick=()=>showSavedMemo(false);
