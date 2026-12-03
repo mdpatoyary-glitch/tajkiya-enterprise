@@ -317,7 +317,7 @@ tbody tr:hover{background:#f7fbfe}
 <p id="purchaseStatus" role="status"></p>
 <details class="card">
 <summary><strong>Bank Payment Memo</strong></summary>
-<p class="muted">Enter Cash and Bank payouts in BDT. Select an earlier Cash In to see the remaining SAR and save the payout.</p>
+<p class="muted">Enter Cash and Bank payouts in BDT. Use an earlier Cash In or choose SAR Due when the customer will pay later.</p>
 <p id="bankMemoSetup" class="err hidden" role="status"></p>
 <form id="bankMemoForm">
 <div class="grid">
@@ -326,7 +326,7 @@ tbody tr:hover{background:#f7fbfe}
 <div><label for="bankMemoNotes">Notes (Optional)</label><input id="bankMemoNotes" maxlength="250"></div>
 </div>
 <div class="grid">
- <label>Previous Cash In (SAR)<select id="bankMemoDeposit"></select></label>
+ <label>SAR Settlement<select id="bankMemoDeposit"></select></label>
  <label>Rate (BDT/SAR)<input id="bankMemoRate" type="number" min="0.0001" step="0.0001" max="99999999.9999"></label>
 </div>
 <div class="payment-sheet" role="region" aria-label="Cash and bank payout sheet" tabindex="0">
@@ -334,7 +334,7 @@ tbody tr:hover{background:#f7fbfe}
 <thead>
 <tr><th scope="col">Cash / Bank</th><th scope="col">BD</th><th scope="col">RATE</th><th scope="col">SR</th><th scope="col">BALANCE</th><th scope="col" colspan="2">Recipient / Reference</th></tr>
 <tr><th scope="row" colspan="4" id="bankSheetAccount">Select Customer</th><th scope="col">JOMA (SAR)</th><th scope="col" colspan="2">TOTAL BALANCE (SAR)</th></tr>
-<tr><td colspan="4">Available from the selected Cash In</td><td id="bankSheetDeposit" class="sheet-available">—</td><td colspan="2" id="bankSheetBalance" class="sheet-remaining">—</td></tr>
+<tr><td colspan="4" id="bankSheetSettlementLabel">Available from the selected Cash In</td><td id="bankSheetDeposit" class="sheet-available">—</td><td colspan="2" id="bankSheetBalance" class="sheet-remaining">—</td></tr>
 </thead>
 <tbody id="bankMemoLines"></tbody>
 <tfoot><tr><th scope="row">Total</th><td id="bankSheetBdt">—</td><td id="bankSheetRate">—</td><td id="bankSheetSar">—</td><td id="bankSheetRunning">—</td><td colspan="2"></td></tr></tfoot>
@@ -513,6 +513,7 @@ const today=()=>new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOS
 const esc=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 let user=null,role="",partyList=[],saleList=[],paymentList=[],cashList=[];
 let purchaseList=[],dutyPayoutList=[],dutyPayoutsReady=false;
+const SAR_DUE_PAYOUT = "sar_due";
 let editIds={party:null,sale:null,payment:null,cash:null};
 let ledgerData=[];
 let sarSales=[],sarPayments=[];
@@ -707,8 +708,8 @@ function purchaseMethod(purchase){
 }
 function purchaseDescription(purchase){
  if(purchase.dutyPayout)return [
-  "Payout from deposit",purchaseMethod(purchase),
-  fmtSar(purchase.used_sar)+" SAR used",purchase.notes
+  purchase.deposit_id===SAR_DUE_PAYOUT?"BDT payout · SAR due":"Payout from deposit",purchaseMethod(purchase),
+  fmtSar(purchase.used_sar)+(purchase.deposit_id===SAR_DUE_PAYOUT?" SAR charged":" SAR used"),purchase.notes
  ].filter(Boolean).join(" · ");
  const difference=purchaseDifference(purchase);
  return [
@@ -938,6 +939,7 @@ function memoWhatsAppNumber(value){
 }
 
 function drawMemoImage(view,memo,businessNumber){
+ if(memo.sheet)return drawBankMemoSheetImage(view,memo,businessNumber);
  const canvas=view.document.createElement("canvas");
  const context=canvas.getContext("2d");
  const width=1000, margin=48, textWidth=width-2*margin;
@@ -991,10 +993,14 @@ function drawMemoImage(view,memo,businessNumber){
   context.fillStyle=line.color;
   context.fillText(line.value,margin,line.y);
  }
+ return memoPngFile(view,canvas,memo.filename);
+}
+
+function memoPngFile(view,canvas,filename){
  const encoded=canvas.toDataURL("image/png").split(",")[1];
  if(!encoded)throw Error("The memo image could not be generated.");
  const bytes=Uint8Array.from(view.atob(encoded),character=>character.charCodeAt(0));
- return new view.File([bytes],memo.filename+".png",{type:"image/png"});
+ return new view.File([bytes],filename+".png",{type:"image/png"});
 }
 
 function openMemoShare(memo,view=window){
@@ -1109,15 +1115,141 @@ function purchaseShareMemo(rows){
  };
 }
 
-function bankShareMemo(customer,date,notes,payment){
+const bankMemoWidths=[16,14,13,14,14,13,16];
+const bankMemoColors={gray:"#a6a6a6",yellow:"#ffff00",orange:"#ffa500",green:"#32a852",
+ paleGreen:"#6aa84f",gold:"#f5bf09",blue:"#4a86e8"};
+
+function bankMemoRateUnits(rate){
+ const units=Math.round(n(rate)*10000);
+ return Number.isSafeInteger(units)&&units>0?BigInt(units):0n;
+}
+
+function bankMemoSar(cents,rateUnits){
+ // The same four-decimal rounding as the payout RPC.
+ return Number((cents*1000000n+rateUnits/2n)/rateUnits)/10000;
+}
+
+function bankMemoCents(amount){
+ const [whole,fraction=""]=String(amount).split(".");
+ return BigInt(whole+fraction.padEnd(2,"0"));
+}
+
+function bankMemoSheet(customer,date,notes,payment,{rate,settlement,available,usedSar}){
+ const due=settlement===SAR_DUE_PAYOUT;
+ const rateUnits=bankMemoRateUnits(rate);
+ const rateText=rateUnits?fmtBuyRate(rate):"";
+ const totalSar=usedSar??(rateUnits?bankMemoSar(payment.cents,rateUnits):null);
+ const joma=due?0:available;
+ const totalBalance=totalSar===null||joma==null?"":fmtSar(due?totalSar:roundSar(joma-totalSar));
+ const amount=value=>value==null?"":fmtSar(value);
+ const totalBdt=fmt(formatBankCents(payment.cents));
+ const cell=(text="",fill="",detail="")=>({text,fill,detail});
+ const color=bankMemoColors;
+ const dateText=date?date.split("-").slice(1).map(part=>String(Number(part))).concat(date.slice(0,4)).join("/"):"";
+ const cash=payment.lines.filter(line=>/^cash$/i.test(line.bank_name));
+ const banks=payment.lines.filter(line=>!/^cash$/i.test(line.bank_name));
+ const rows=[
+  [cell(customer.name,color.yellow),...["BD","RATE","SR","BALANCE","JOMA","TOTAL BALANCE"].map(label=>cell(label,color.gray))],
+  [cell(dateText),cell(),cell(),cell("BF"),cell("",color.orange),cell(amount(joma),color.green),cell(totalBalance,color.orange)]
+ ];
+ let running=0n;
+ const groups=[
+  {type:"CASH",lines:cash,count:Math.max(2,cash.length)},
+  {type:"BANK",lines:banks,count:Math.max(13,banks.length)}
+ ];
+ for(const {type,lines,count} of groups){
+  for(let i=0;i<count;i++){
+   const line=lines[i];
+   const cents=line?bankMemoCents(line.amount_bdt):0n;
+   running+=cents;
+   const firstBankColors=[color.paleGreen,color.gold,color.blue];
+   const jomaLabels=["CASH","SHOMITI","AL RAJHI","DISCOUNT"];
+   const firstBodyRow=rows.length===2;
+   rows.push([
+    cell(type==="CASH"?type:line?.bank_name||type,type==="CASH"?color.orange:"",line?.reference||""),
+    cell(line?fmt(line.amount_bdt):"",type==="CASH"&&firstBodyRow?color.green:type==="BANK"?firstBankColors[i]:""),
+    cell(rateText),
+    cell(rateUnits?line?amount(bankMemoSar(cents,rateUnits)):"0":""),
+    cell(rateUnits?line?amount(bankMemoSar(running,rateUnits)):"0":""),
+    cell("",firstBodyRow?"":color.yellow),
+    cell(jomaLabels[rows.length-2]||"",color.yellow)
+   ]);
+  }
+ }
+ rows.push([cell("TOTAL",color.yellow),cell(totalBdt,color.yellow),cell(rateText),cell(amount(totalSar)),
+  cell(amount(totalSar)),cell(amount(joma)),cell()]);
  return {
-  title:"Bank Payment Memo",filename:"Tajkiya-Bank-Payment-Memo",
-  customer:customer.name,customerId:customer.id,phone:customer.phone,date,notes,
-  sections:payment.lines.map(line=>({title:line.bank_name,lines:[
-   ...(line.reference?[line.reference]:[]),fmt(line.amount_bdt)+" BDT"
-  ]})),
-  totals:["Total: "+fmt(formatBankCents(payment.cents))+" BDT"]
+  title:"Bank Payment Memo",filename:"Tajkiya-Bank-Payment-Memo",customer:customer.name,
+  customerId:customer.id,phone:customer.phone,date,notes:payoutMemoNotes(notes,settlement),
+  sheet:{rows,note:due?"TOTAL BALANCE shows SAR charged on this payout.":
+   joma==null?"JOMA and TOTAL BALANCE are available when a Cash In is selected.":
+   "TOTAL BALANCE shows the unused SAR from the selected Cash In after this payout."}
  };
+}
+
+function drawBankMemoSheetImage(view,memo,businessNumber){
+ const canvas=view.document.createElement("canvas");
+ const ctx=canvas.getContext("2d");
+ const width=1536;
+ const widths=bankMemoWidths.map(percent=>width*percent/100);
+ function wrap(text,font,maxWidth){
+  ctx.font=font;
+  const lines=[];
+  let line="";
+  for(const word of String(text).split(/\s+/).filter(Boolean)){
+   const combined=line?line+" "+word:word;
+   if(ctx.measureText(combined).width<=maxWidth){line=combined;continue;}
+   if(line)lines.push(line);
+   line="";
+   for(const ch of word){
+    if(line&&ctx.measureText(line+ch).width>maxWidth){lines.push(line);line="";}
+    line+=ch;
+   }
+  }
+  if(line)lines.push(line);
+  return lines;
+ }
+ const cellFont="italic bold 30px Arial, sans-serif";
+ const detailFont="20px Arial, sans-serif";
+ const footerFont="22px Arial, sans-serif";
+ const rows=memo.sheet.rows.map(row=>{
+  const cells=row.map(({text,fill,detail},i)=>({fill,
+   main:wrap(text,cellFont,widths[i]-20),details:wrap(detail,detailFont,widths[i]-20)}));
+  const height=Math.max(46,...cells.map(cell=>cell.main.length*34+cell.details.length*24+12));
+  return {cells,height};
+ });
+ const footer=[memo.sheet.note,memo.notes,businessNumber?"Business WhatsApp: +"+businessNumber:""]
+  .filter(Boolean).flatMap(line=>wrap(line,footerFont,width-44));
+ canvas.width=width;
+ canvas.height=rows.reduce((sum,row)=>sum+row.height,2)+footer.length*28+24;
+ if(canvas.height>15800)throw Error("This memo is too long for one image. Use Print / PDF.");
+ ctx.fillStyle="#fff";
+ ctx.fillRect(0,0,canvas.width,canvas.height);
+ ctx.strokeStyle="#111";
+ ctx.lineWidth=2;
+ ctx.textAlign="center";
+ ctx.textBaseline="middle";
+ let y=1;
+ for(const {cells,height} of rows){
+  let x=1;
+  cells.forEach(({fill,main,details},i)=>{
+   const w=widths[i]-(i===cells.length-1?2:0);
+   if(fill){ctx.fillStyle=fill;ctx.fillRect(x,y,w,height);}
+   ctx.strokeRect(x,y,w,height);
+   ctx.fillStyle="#111";
+   let lineY=y+(height-main.length*34-details.length*24)/2;
+   ctx.font=cellFont;
+   for(const text of main){ctx.fillText(text,x+w/2,lineY+17);lineY+=34;}
+   ctx.font=detailFont;
+   for(const text of details){ctx.fillText(text,x+w/2,lineY+12);lineY+=24;}
+   x+=w;
+  });
+  y+=height;
+ }
+ ctx.font=footerFont;
+ ctx.textAlign="left";
+ for(const text of footer){y+=28;ctx.fillText(text,20,y);}
+ return memoPngFile(view,canvas,memo.filename);
 }
 
 function printPurchaseMemo(rows){
@@ -1298,29 +1430,40 @@ function updatePurchaseBankFields(){
  paid.value=payment?formatBankCents(payment.cents):"";
 }
 
-function printStandaloneBankMemo(customer,date,notes,payment){
+function printStandaloneBankMemo(memo){
  const preview=window.open("","_blank");
  if(!preview)throw Error("Allow pop-ups for this site to open the bank memo.");
- const rows=payment.lines.map(line=>`<tr><td>${esc(line.bank_name)}</td>
- <td>${esc(line.reference)}</td><td class="money">${fmt(line.amount_bdt)}</td></tr>`).join("");
+ const [heading,...rows]=memo.sheet.rows;
+ const tableRow=(row,tag)=>"<tr>"+row.map(({text,fill,detail})=>
+  `<${tag}${fill?` style="background:${fill}"`:""}>${esc(text)}${detail?`<small>${esc(detail)}</small>`:""}</${tag}>`
+ ).join("")+"</tr>";
  preview.document.open();
  preview.document.write(`<!doctype html><html lang="en"><head><meta charset="utf-8">
  <meta name="viewport" content="width=device-width, initial-scale=1"><title>Tajkiya Enterprise · Bank Payment Memo</title>
- <style>@page{size:A4;margin:14mm}body{font:14px system-ui,sans-serif;color:#18314d;margin:24px auto;padding:0 12px;max-width:730px}
- h1{margin-bottom:4px} h2{margin-top:0;border-bottom:2px solid #b8852d;padding-bottom:10px}
- table{border-collapse:collapse;width:100%;table-layout:fixed} th,td{border:1px solid #c2cbd4;padding:8px;text-align:left;overflow-wrap:anywhere}
- th,tfoot{background:#edf3f7}.money{text-align:right}tr{break-inside:avoid}thead{display:table-header-group}
- @media print{button{display:none}body{margin:0;padding:0}}</style></head><body>
+ <style>@page{size:A4 landscape;margin:9mm}body{font:14px Arial,sans-serif;color:#111;margin:14px auto;padding:0 12px;max-width:1200px}
+ .controls{display:flex;gap:8px;margin-bottom:12px}.controls button{font:inherit;padding:8px 12px}
+ .tablewrap{overflow:auto}table{border-collapse:collapse;width:100%;min-width:720px;table-layout:fixed;font-variant-numeric:tabular-nums}
+ th,td{border:1px solid #111;padding:5px;text-align:center;overflow-wrap:anywhere;font-size:16px;font-weight:bold;font-style:italic}
+ tbody tr{height:29px}thead{display:table-header-group}tr{break-inside:avoid}tfoot{display:table-row-group}
+ small{display:block;font-size:11px;font-style:normal;font-weight:normal}
+ p{margin:7px 0}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+ @media print{.controls{display:none}body{margin:0;padding:0;max-width:none}.tablewrap{overflow:visible}
+ table{min-width:0}th,td{padding:3px;font-size:10pt}tbody tr{height:21px}small,p{font-size:8pt}}
+ </style></head><body>
+ <div class="controls">
  <button type="button" onclick="window.print()">Print / Save as PDF</button>
  <button type="button" id="memoImageShare">Share on WhatsApp</button>
- <h1>Tajkiya Enterprise</h1><h2>Bank Payment Memo</h2>
- <p><strong>Customer</strong> ${esc(customer.name)} · <strong>Date</strong> ${esc(date)}</p>
- <table><thead><tr><th>Bank</th><th>Recipient / Reference</th><th class="money">Amount (BDT)</th></tr></thead>
- <tbody>${rows}</tbody><tfoot><tr><th colspan="2">Total BDT</th><td class="money">${fmt(formatBankCents(payment.cents))}</td></tr></tfoot></table>
- ${notes?`<p>${esc(notes)}</p>`:""}
+ </div>
+ <div class="tablewrap"><table aria-label="Bank Payment Memo">
+ <colgroup>${bankMemoWidths.map(width=>`<col style="width:${width}%">`).join("")}</colgroup>
+ <thead>${tableRow(heading,"th")}</thead>
+ <tbody>${rows.slice(0,-1).map(row=>tableRow(row,"td")).join("")}</tbody>
+ <tfoot>${tableRow(rows.at(-1),"td")}</tfoot>
+ </table></div>
+ <p>${esc(memo.sheet.note)}</p>${memo.notes?`<p>${esc(memo.notes)}</p>`:""}
  </body></html>`);
  preview.document.close();
- preview.document.getElementById("memoImageShare").onclick=()=>openMemoShare(bankShareMemo(customer,date,notes,payment),preview);
+ preview.document.getElementById("memoImageShare").onclick=()=>openMemoShare(memo,preview);
  preview.focus();
 }
 
@@ -2057,12 +2200,12 @@ function updateBankMemoTotal(){
  syncBankLineFields(bankMemoLines);
  const customerId=$("bankMemoCustomer").value;
  const customer=partyList.find(row=>row.id===customerId);
- const deposit=cashDepositsFor(customerId).find(row=>String(row.id)===$("bankMemoDeposit").value);
+ const settlement=$("bankMemoDeposit").value;
+ const due=settlement===SAR_DUE_PAYOUT;
+ const deposit=cashDepositsFor(customerId).find(row=>String(row.id)===settlement);
  const rate=$("bankMemoRate");
- const rateUnits=rate.validity.valid&&Number.isFinite(rate.valueAsNumber)
-  ?BigInt(Math.round(rate.valueAsNumber*10000)):0n;
- // Match the payout RPC by rounding the BDT sum divided by the rate to four SAR decimals.
- const toSar=cents=>Number((cents*1000000n+rateUnits/2n)/rateUnits)/10000;
+ const rateUnits=rate.validity.valid?bankMemoRateUnits(rate.value):0n;
+ const toSar=cents=>bankMemoSar(cents,rateUnits);
  let runningCents=0n;
  for(const row of bankMemoLines.children){
   const amount=row.querySelector("[data-amount]");
@@ -2079,15 +2222,16 @@ function updateBankMemoTotal(){
  const used=rateUnits?toSar(runningCents):null;
  const remaining=available!==null&&used!==null?roundSar(available-used):null;
  $("bankSheetAccount").textContent=[customer?.name||"Select Customer",$("bankMemoDate").value].filter(Boolean).join(" · ");
- $("bankSheetDeposit").textContent=available===null?"—":fmtSar(available);
- $("bankSheetBalance").textContent=remaining===null?"—":fmtSar(remaining);
+ $("bankSheetSettlementLabel").textContent=due?"SAR due on this payout":"Available from the selected Cash In";
+ $("bankSheetDeposit").textContent=due?"0.00":available===null?"—":fmtSar(available);
+ $("bankSheetBalance").textContent=due&&payment&&used!==null?fmtSar(used):remaining===null?"—":fmtSar(remaining);
  $("bankSheetBalance").classList.toggle("sheet-overdrawn",remaining!==null&&remaining<0);
  $("bankSheetBdt").textContent=runningCents?fmt(formatBankCents(runningCents)):"—";
  $("bankSheetRate").textContent=rateUnits?fmtBuyRate(rate.value):"—";
  $("bankSheetSar").textContent=used===null?"—":fmtSar(used);
  $("bankSheetRunning").textContent=$("bankSheetSar").textContent;
  $("bankMemoTotal").textContent=payment?"Total: "+fmt(formatBankCents(payment.cents))+" BDT"+
-  (used===null?"":" · "+fmtSar(used)+" SAR")+
+  (used===null?"":" · "+fmtSar(used)+(due?" SAR due":" SAR"))+
   (remaining===null?"":" · Remaining: "+fmtSar(remaining)+" SAR"):"";
 }
 
@@ -2114,9 +2258,13 @@ function showDraftBankMemo(share){
   return;
  }
  try{
-  const date=$("bankMemoDate").value, notes=$("bankMemoNotes").value.trim();
-  if(share)openMemoShare(bankShareMemo(customer,date,notes,payment));
-  else printStandaloneBankMemo(customer,date,notes,payment);
+  const settlement=$("bankMemoDeposit").value;
+  const deposit=cashDepositsFor(customer.id).find(row=>String(row.id)===settlement);
+  const memo=bankMemoSheet(customer,$("bankMemoDate").value,$("bankMemoNotes").value.trim(),payment,{
+   rate:$("bankMemoRate").value,settlement,available:deposit?bankSheetAvailable(deposit):null
+  });
+  if(share)openMemoShare(memo);
+  else printStandaloneBankMemo(memo);
   $("bankMemoStatus").textContent="";
  }catch(error){$("bankMemoStatus").textContent=error.message;}
 }
@@ -2127,37 +2275,55 @@ $("bankMemoForm").addEventListener("submit",event=>{
 $("shareBankMemo").onclick=()=>showDraftBankMemo(true);
 resetBankSheetRows();
 
+function payoutMemoNotes(notes,settlement){
+ return settlement===SAR_DUE_PAYOUT
+  ?["SAR payable by the customer after this payout.",notes].filter(Boolean).join(" ")
+  :notes;
+}
+
+function savedBankMemoAvailable(deposit,payout){
+ const sortKey=row=>[row.payout_date,row.created_at,row.id].join("|");
+ const committed=dutyPayoutList.filter(row=>row.deposit_id===payout.deposit_id&&sortKey(row)<sortKey(payout))
+  .reduce((sum,row)=>sum+n(row.used_sar),0);
+ return roundSar(n(deposit.amount_sar)-committed);
+}
+
 function renderBankMemoDeposits(){
  const customerId=$("bankMemoCustomer").value;
  const select=$("bankMemoDeposit");
  const old=select.value;
  const deposits=cashDepositsFor(customerId);
- select.replaceChildren(new Option("Print only / select a deposit",""));
+ select.replaceChildren(new Option("Print only / choose settlement",""),
+  new Option("SAR Due — customer pays later",SAR_DUE_PAYOUT));
  for(const deposit of deposits){
   const free=bankSheetAvailable(deposit);
   select.add(new Option(deposit.entry_date+" · "+fmtSar(free)+" SAR unused",String(deposit.id)));
  }
- if(deposits.some(entry=>String(entry.id)===old))select.value=old;
+ if(old===SAR_DUE_PAYOUT||deposits.some(entry=>String(entry.id)===old))select.value=old;
  updateBankMemoTotal();
 
  const host=$("savedBankMemos");
  host.replaceChildren();
  for(const row of dutyPayoutList.filter(entry=>entry.party_id===customerId)){
   const line=document.createElement("p");
-  line.append(row.payout_date+" · "+fmt(row.paid_bdt)+" BDT · "+fmtSar(row.used_sar)+" SAR ");
+  const wasOnCredit=row.deposit_id===SAR_DUE_PAYOUT;
+  line.append(row.payout_date+" · "+fmt(row.paid_bdt)+" BDT · "+fmtSar(row.used_sar)+
+   (wasOnCredit?" SAR charged ":" SAR from deposit "));
   const print=document.createElement("button");
   print.type="button";
   print.textContent="Print saved memo";
   const showSavedMemo=share=>{
    try{
-    const cents=row.bank_lines.reduce((sum,bank)=>{
-     const [whole,fraction=""]=String(bank.amount_bdt).split(".");
-     return sum+BigInt(whole+fraction.padEnd(2,"0"));
-    },0n);
+    const cents=row.bank_lines.reduce((sum,bank)=>sum+bankMemoCents(bank.amount_bdt),0n);
     const customer=partyList.find(account=>account.id===row.party_id);
     const payment={lines:row.bank_lines,cents};
-    if(share)openMemoShare(bankShareMemo(customer,row.payout_date,row.notes,payment));
-    else printStandaloneBankMemo(customer,row.payout_date,row.notes,payment);
+    const deposit=deposits.find(entry=>String(entry.id)===row.deposit_id);
+    const available=deposit?savedBankMemoAvailable(deposit,row):null;
+    const memo=bankMemoSheet(customer,row.payout_date,row.notes,payment,{
+     rate:row.rate_bdt,settlement:row.deposit_id,available,usedSar:n(row.used_sar)
+    });
+    if(share)openMemoShare(memo);
+    else printStandaloneBankMemo(memo);
    }catch(error){$("bankMemoStatus").textContent=error.message;}
   };
   print.onclick=()=>showSavedMemo(false);
@@ -2204,6 +2370,7 @@ function resetBankPayoutDraft(){
  $("bankMemoDate").value=today();
  $("bankMemoRate").value="";
  $("bankMemoNotes").value="";
+ $("bankMemoDeposit").value="";
  resetBankSheetRows();
  renderBankMemoDeposits();
  $("saveBankMemo").textContent="Save Confirmed Payout";
@@ -2221,28 +2388,33 @@ $("saveBankMemo").onclick=async()=>{
  const status=$("bankMemoStatus");
  if(!form.reportValidity())return;
  const payment=readBankLines(bankMemoLines);
- const depositId=$("bankMemoDeposit").value;
+ const settlement=$("bankMemoDeposit").value;
+ const due=settlement===SAR_DUE_PAYOUT;
  const rate=$("bankMemoRate").value;
- if(!payment||!depositId||!rate){
-  status.textContent="Select a Cash In deposit and enter a rate and payout amounts.";
+ if(!payment||!settlement||!rate){
+  status.textContent="Choose a Cash In or SAR Due and enter a rate and payout amounts.";
   return;
  }
- const deposit=cashDepositsFor($("bankMemoCustomer").value)
-  .find(row=>String(row.id)===depositId);
- if(!deposit||$("bankMemoDate").value<deposit.entry_date){
-  status.textContent="Use a payout date on or after the selected Cash In.";
-  return;
- }
- if($("bankSheetBalance").classList.contains("sheet-overdrawn")){
-  status.textContent="The payout exceeds the available SAR from this Cash In.";
-  return;
+ if(!due){
+  const deposit=cashDepositsFor($("bankMemoCustomer").value)
+   .find(row=>String(row.id)===settlement);
+  if(!deposit||$("bankMemoDate").value<deposit.entry_date){
+   status.textContent="Use a payout date on or after the selected Cash In.";
+   return;
+  }
+  if($("bankSheetBalance").classList.contains("sheet-overdrawn")){
+   status.textContent="The payout exceeds the available SAR from this Cash In.";
+   return;
+  }
  }
  const payload={
-  p_deposit_id:depositId,p_party_id:$("bankMemoCustomer").value,
+  p_party_id:$("bankMemoCustomer").value,
   p_date:$("bankMemoDate").value,p_rate:rate,p_lines:payment.lines,
   p_notes:$("bankMemoNotes").value.trim(),p_revision:editingBankPayout?.revision??null
  };
- const key=JSON.stringify(payload);
+ if(!due)payload.p_deposit_id=settlement;
+ const rpc=due?"save_sar_due_payout":"save_duty_bank_payout";
+ const key=JSON.stringify([rpc,payload]);
  const id=editingBankPayout?.id??(pendingBankPayout?.key===key
   ?pendingBankPayout.id:crypto.randomUUID());
  if(!editingBankPayout)pendingBankPayout={key,id};
@@ -2251,10 +2423,12 @@ $("saveBankMemo").onclick=async()=>{
  for(const control of controls)control.disabled=true;
  status.textContent="Saving payout…";
  try{
-  check(await db.rpc("save_duty_bank_payout",{p_id:id,...payload}));
+  check(await db.rpc(rpc,{p_id:id,...payload}));
  }catch(error){
-  status.textContent="Could not confirm the payout. "+error.message+
-   " If the connection failed, retry the same draft or check saved payouts.";
+  status.textContent=due&&(error.code==="PGRST202"||error.code==="42883")
+   ?"Run save_sar_due_payout.sql in Supabase to enable SAR Due."
+   :"Could not confirm the payout. "+error.message+
+    " If the connection failed, retry the same draft or check saved payouts.";
   return;
  }finally{
   savingBankPayout=false;
