@@ -302,18 +302,21 @@ tbody tr:hover{background:#f7fbfe}
 <div><label for="purchaseDate">Date</label><input id="purchaseDate" name="purchase_date" type="date" required></div>
 <div><label for="purchaseSar">SAR Received</label><input id="purchaseSar" name="amount_sar" type="number" min="0.01" max="999999999999.99" step="0.01" required></div>
 <div><label for="purchaseRate">Buy Rate (BDT/SAR)</label><input id="purchaseRate" name="rate_bdt" type="number" min="0.0001" max="99999999.9999" step="0.0001" required></div>
-<div><label for="purchasePaid">BDT Paid (Actual)</label><input id="purchasePaid" name="paid_bdt" type="number" min="0" max="999999999999999.99" step="0.01" required></div>
-<div><label for="purchaseMethod">Payment Method</label><select id="purchaseMethod" name="payment_method" required><option value="">Select Method</option><option value="Cash">Cash</option><option value="Bank">Bank</option><option value="bKash">bKash</option></select></div>
+<div><label for="purchasePaid">BDT Paid (Actual)</label><input id="purchasePaid" name="paid_bdt" type="number" readonly></div>
 <div><label for="purchaseReference">Recipient / Reference (Optional)</label><input id="purchaseReference" name="payment_reference" maxlength="120"></div>
 <div><label for="purchaseNotes">Notes</label><input id="purchaseNotes" name="notes" maxlength="250"></div>
 </div>
-<fieldset id="purchaseBankField" class="hidden" disabled>
-<legend>Bank Payments</legend>
-<div class="payment-sheet" role="region" aria-label="Riyal Buy bank payments" tabindex="0">
-<table><thead><tr><th scope="col">Bank</th><th scope="col">BDT</th><th scope="col">Recipient / Reference</th><th scope="col">Action</th></tr></thead>
+<fieldset>
+<legend>Payment Methods</legend>
+<div class="payment-sheet" role="region" aria-label="Riyal Buy payment methods" tabindex="0">
+<table><thead><tr><th scope="col">Method / Bank</th><th scope="col">BDT</th><th scope="col">Recipient / Reference</th><th scope="col">Action</th></tr></thead>
 <tbody id="purchaseBankLines"></tbody></table>
 </div>
-<button type="button" class="secondary" id="addPurchaseBank">+ Add Bank</button>
+<div class="actions">
+<button type="button" class="secondary" id="addPurchaseBank" data-purchase-method="Bank">+ Add Bank</button>
+<button type="button" class="secondary" id="addPurchaseBkash" data-purchase-method="bKash">+ Add bKash</button>
+<button type="button" class="secondary" id="addPurchaseCash" data-purchase-method="Cash">+ Add Cash</button>
+</div>
 </fieldset>
 <p id="purchasePreview" aria-live="polite"></p>
 <button type="submit" id="savePurchase">Save Purchase</button>
@@ -735,7 +738,7 @@ function cashDepositRows(account,deposits){
 
 function purchaseMethod(purchase){
  if(purchase.bank_payments?.length){
-  return purchase.bank_payments.map(line=>line.bank_name+" · "+fmt(line.amount_bdt)+" BDT"
+  return purchase.bank_payments.map(line=>purchaseLineLabel(line)+" · "+fmt(line.amount_bdt)+" BDT"
    +(line.reference?" · "+line.reference:"")).join(" / ");
  }
  return [purchase.payment_method,purchase.bank_name].filter(Boolean).join(" · ")||"—";
@@ -1066,7 +1069,7 @@ function buildPurchaseMemo(rows){
   const paid=purchasePaid(row);
   // Old purchases may only have a single method or bank name.
   const lines=row.bank_payments?.length?row.bank_payments:paid?[{
-   bank_name:row.bank_name||row.payment_method||"PAYMENT",
+   method:row.payment_method,bank_name:row.bank_name||row.payment_method||"PAYMENT",
    amount_bdt:paid.toFixed(2),reference:row.payment_reference||""
   }]:[];
   const payment={lines,cents:bankMemoCents(paid.toFixed(2))};
@@ -1112,9 +1115,10 @@ function bankMemoSheet(customer,date,notes,payment,{rate,settlement,available,us
  const cell=(text="",fill="")=>({text,fill});
  const color=bankMemoColors;
  const dateText=date?date.split("-").slice(1).map(part=>String(Number(part))).concat(date.slice(0,4)).join("/"):"";
- const cash=payment.lines.filter(line=>/^cash$/i.test(line.bank_name));
- const banks=payment.lines.filter(line=>!/^cash$/i.test(line.bank_name));
- const lines=[...cash,...banks];
+ const isCash=line=>line.method?line.method==="Cash":/^cash$/i.test(line.bank_name);
+ const lines=purchase?payment.lines:[
+  ...payment.lines.filter(isCash),...payment.lines.filter(line=>!isCash(line))
+ ];
  const showJoma=Boolean(purchase)||(!due&&joma!=null);
  const columns=[
   {label:customer.name,width:16},
@@ -1132,13 +1136,15 @@ function bankMemoSheet(customer,date,notes,payment,{rate,settlement,available,us
  ];
  let running=0n;
  const bankColors=[color.paleGreen,color.gold,color.blue];
+ let bankIndex=0;
  for(const [i,line] of lines.entries()){
-  const isCash=i<cash.length;
+  const cash=isCash(line);
+  const amountFill=cash?(i===0?color.green:""):bankColors[bankIndex++];
   const cents=bankMemoCents(line.amount_bdt);
   running+=cents;
   rows.push([
-   cell(isCash?"CASH":line.bank_name,isCash?color.orange:""),
-   cell(fmt(line.amount_bdt),isCash?(i===0?color.green:""):bankColors[i-cash.length]),
+   cell(cash?"CASH":purchaseLineLabel(line),cash?color.orange:""),
+   cell(fmt(line.amount_bdt),amountFill),
    cell(rateText),
    cell(rateUnits?amount(bankMemoSar(cents,rateUnits)):""),
    cell(rateUnits?amount(bankMemoSar(running,rateUnits)):""),
@@ -1316,25 +1322,33 @@ function formatBankCents(cents){
 
 const PAYMENT_LINE_LIMIT=50;
 
-function addBankLine(host,line={},isCash=false){
+function purchaseLineLabel(line){
+ return line.method&&line.method!=="Bank"?line.method:line.bank_name;
+}
+
+function addBankLine(host,line={},method=line.method??"Bank"){
+ const isCash=method==="Cash";
+ const isBank=method==="Bank";
  if(host.children.length>=PAYMENT_LINE_LIMIT)return;
  const isMemo=host.id==="bankMemoLines";
  const row=document.createElement("tr");
- row.dataset.cash=String(isCash);
- row.innerHTML=`<td class="${isCash?"sheet-cash":""}">${isCash?"CASH":
-  '<span class="sheet-type">BANK</span><input data-bank-name aria-label="Bank name" placeholder="Type bank name" maxlength="100">'}</td>
+ row.dataset.method=method;
+ row.innerHTML=`<td class="${isCash?"sheet-cash":""}">${isCash?"CASH":isBank?
+  '<span class="sheet-type">BANK</span><input data-bank-name aria-label="Bank name" placeholder="Type bank name" maxlength="100">':"bKash"}</td>
  <td><input data-amount aria-label="Amount (BDT)" type="number" min="${isMemo?"0.01":"0"}" max="999999999999999.99" step="0.01"></td>
  ${isMemo?'<td data-line-rate>—</td><td data-line-sar>—</td><td data-line-balance>—</td>':""}
- <td><input data-reference aria-label="Recipient or reference" placeholder="Optional" maxlength="120"></td>
+ <td><input data-reference aria-label="${method==="bKash"?"bKash transaction reference":"Recipient or reference"}" placeholder="${method==="bKash"?"Transaction reference":"Optional"}" maxlength="120"></td>
  <td><button type="button" class="secondary" data-remove-bank aria-label="Remove payment row">Remove</button></td>`;
- if(!isCash)row.querySelector("[data-bank-name]").value=line.bank_name??"";
+ if(isBank)row.querySelector("[data-bank-name]").value=line.bank_name??"";
  row.querySelector("[data-amount]").value=line.amount_bdt??"";
  row.querySelector("[data-reference]").value=line.reference??"";
  host.appendChild(row);
  syncBankLineFields(host);
+ return row;
 }
 
 function syncBankLineFields(host){
+ const isMemo=host.id==="bankMemoLines";
  for(const row of host.children){
   const bank=row.querySelector("[data-bank-name]");
   const amount=row.querySelector("[data-amount]");
@@ -1342,11 +1356,12 @@ function syncBankLineFields(host){
   const active=Boolean(amount.value||amount.validity.badInput||bank?.value.trim()||reference.value.trim());
   amount.required=active;
   if(bank)bank.required=active;
-  row.querySelector("[data-remove-bank]").disabled=host.children.length===1;
+  reference.required=active&&row.dataset.method==="bKash";
+  row.querySelector("[data-remove-bank]").disabled=isMemo&&host.children.length===1;
  }
  const atLimit=host.children.length>=PAYMENT_LINE_LIMIT;
- $(host.id==="bankMemoLines"?"addMemoBank":"addPurchaseBank").disabled=atLimit;
- if(host.id==="bankMemoLines")$("addMemoCash").disabled=atLimit;
+ const buttons=isMemo?[$("addMemoBank"),$("addMemoCash")]:document.querySelectorAll("[data-purchase-method]");
+ for(const button of buttons)button.disabled=atLimit;
 }
 
 function readBankLines(host){
@@ -1355,30 +1370,25 @@ function readBankLines(host){
  for(const row of host.children){
   const amount=row.querySelector("[data-amount]");
   if(!amount.required&&!amount.value&&!amount.validity.badInput)continue;
-  const bank=row.dataset.cash==="true"?"CASH":row.querySelector("[data-bank-name]").value.trim();
+  const method=row.dataset.method;
+  const reference=row.querySelector("[data-reference]").value.trim();
+  const bank=method==="Bank"?row.querySelector("[data-bank-name]").value.trim():method==="Cash"?"CASH":"bKash";
   const match=/^([0-9]{1,15})(?:[.]([0-9]{1,2}))?$/.exec(amount.value);
-  if(!bank||!amount.validity.valid||!match)return null;
+  if(!bank||!amount.validity.valid||!match||(method==="bKash"&&!reference))return null;
   const fixed=match[1]+"."+(match[2]||"").padEnd(2,"0");
   cents+=BigInt(fixed.replace(".",""));
-  lines.push({bank_name:bank,amount_bdt:fixed,reference:row.querySelector("[data-reference]").value.trim()});
+  const line={bank_name:bank,amount_bdt:fixed,reference};
+  if(host.id!=="bankMemoLines")line.method=method;
+  lines.push(line);
  }
  return lines.length?{lines,cents}:null;
 }
 
-function updatePurchaseBankFields(){
- const isBank=$("purchaseMethod").value==="Bank";
- const fields=$("purchaseBankField");
- const host=$("purchaseBankLines");
- const paid=$("purchasePaid");
- fields.classList.toggle("hidden",!isBank);
- fields.disabled=!isBank;
- if(paid.readOnly!==isBank)paid.value="";
- paid.readOnly=isBank;
- if(!isBank)return;
- if(!host.children.length)addBankLine(host);
- syncBankLineFields(host);
- const payment=readBankLines(host);
- paid.value=payment?formatBankCents(payment.cents):"";
+function updatePurchasePaymentTotal(){
+ syncBankLineFields(purchaseBankLines);
+ const payment=readBankLines(purchaseBankLines);
+ $("purchasePaid").value=payment?formatBankCents(payment.cents):"";
+ return payment;
 }
 
 function printMemoSheet(memo){
@@ -1441,13 +1451,13 @@ function previewPurchase(){
   return (abs/100n).toLocaleString("en-US")+"."+String(abs%100n).padStart(2,"0")+" BDT";
  };
  preview.textContent="Purchase Value: "+amountText(value);
- if(!$("purchasePaid").validity.valid||!Number.isFinite($("purchasePaid").valueAsNumber))return;
- const paid=BigInt($("purchasePaid").valueAsNumber.toFixed(2).replace(".",""));
+ if(!$("purchasePaid").value)return;
+ const paid=bankMemoCents($("purchasePaid").value);
  const difference=paid-value;
  preview.textContent+=" · "+purchasePayoutText(Number(difference)/100,$("purchaseRate").valueAsNumber);
 }
 purchaseForm.addEventListener("input",()=>{
- updatePurchaseBankFields();
+ updatePurchasePaymentTotal();
  previewPurchase();
 });
 let previousPurchase=null;
@@ -1458,22 +1468,29 @@ function editPurchasePayment(row){
  if(savingPurchase)return;
  editingPurchase=row;
  for(const name of purchaseDetails)purchaseForm.elements[name].value=row[name];
- for(const name of ["payment_method","payment_reference","notes"])purchaseForm.elements[name].value=row[name]??"";
- const host=$("purchaseBankLines");
- host.replaceChildren();
- const lines=row.bank_payments??(row.bank_name?[{bank_name:row.bank_name,amount_bdt:purchasePaid(row),reference:row.payment_reference}]:[]);
- for(const line of lines)addBankLine(host,line);
+ const lines=row.bank_payments?.length?row.bank_payments:[];
+ const legacyMethod=["Cash","Bank","bKash"].includes(row.payment_method)?row.payment_method:null;
+ const singleLegacy=Boolean(!lines.length&&legacyMethod);
+ purchaseForm.elements.notes.value=row.notes??"";
+ purchaseForm.elements.payment_reference.value=singleLegacy?"":row.payment_reference??"";
+ purchaseBankLines.replaceChildren();
+ if(singleLegacy){
+  addBankLine(purchaseBankLines,{
+   method:legacyMethod,bank_name:row.bank_name,
+   amount_bdt:purchasePaid(row),reference:row.payment_reference
+  });
+ }
+ for(const line of lines)addBankLine(purchaseBankLines,line);
  for(const name of purchaseDetails)purchaseForm.elements[name].disabled=true;
  $("purchaseTitle").textContent="Edit Purchase Payment";
  $("savePurchase").textContent="Update Payment";
  $("cancelPurchaseEdit").classList.remove("hidden");
- purchaseStatus.textContent=row.payment_method==="Shomiti"
-  ?"To edit this older payment, select Cash, Bank or bKash.":"";
- updatePurchaseBankFields();
- if(row.payment_method!=="Bank")purchaseForm.elements.paid_bdt.value=purchasePaid(row);
+ purchaseStatus.textContent=lines.length||singleLegacy?"":
+  "Add a payment method for this older entry. Previously paid: "+fmt(purchasePaid(row))+" BDT.";
+ updatePurchasePaymentTotal();
  previewPurchase();
  purchaseForm.scrollIntoView({block:"start"});
- $("purchasePaid").focus();
+ (purchaseBankLines.querySelector("[data-amount]")??$("addPurchaseBank")).focus();
 }
 function finishPurchaseEdit(){
  editingPurchase=null;
@@ -1482,10 +1499,10 @@ function finishPurchaseEdit(){
  $("purchaseTitle").textContent="Riyal Buy";
  $("savePurchase").textContent="Save Purchase";
  $("cancelPurchaseEdit").classList.add("hidden");
- for(const name of ["amount_sar","rate_bdt","paid_bdt","payment_method","payment_reference","notes"])
+ for(const name of ["amount_sar","rate_bdt","paid_bdt","payment_reference","notes"])
   purchaseForm.elements[name].value="";
  $("purchaseBankLines").replaceChildren();
- updatePurchaseBankFields();
+ updatePurchasePaymentTotal();
  $("purchasePreview").textContent="";
 }
 $("cancelPurchaseEdit").onclick=()=>{
@@ -1499,8 +1516,9 @@ purchaseForm.addEventListener("submit",async event=>{
  const entry=formData(purchaseForm);
  const editing=editingPurchase;
  if(editing&&!admin())return;
- if(!["Cash","Bank","bKash"].includes(entry.payment_method)){
-  purchaseStatus.textContent="Select Cash, Bank or bKash.";
+ const payment=updatePurchasePaymentTotal();
+ if(!payment){
+  purchaseStatus.textContent="Add a Bank, bKash or Cash payment and complete its details.";
   return;
  }
  if(editing)entry.party_id=editing.party_id;
@@ -1514,22 +1532,11 @@ purchaseForm.addEventListener("submit",async event=>{
  }
  entry.notes=entry.notes.trim();
  entry.payment_reference=entry.payment_reference.trim()||null;
- if(entry.payment_method==="bKash"&&!entry.payment_reference){
-  purchaseStatus.textContent="Enter the bKash transaction reference.";
-  return;
- }
- entry.bank_name=null;
- entry.bank_payments=null;
- if(entry.payment_method==="Bank"){
-  const payment=readBankLines($("purchaseBankLines"));
-  if(!payment){
-   purchaseStatus.textContent="Complete each bank name and BDT amount.";
-   return;
-  }
-  entry.bank_payments=payment.lines;
-  entry.bank_name=payment.lines[0].bank_name;
-  entry.paid_bdt=formatBankCents(payment.cents);
- }
+ const methods=new Set(payment.lines.map(line=>line.method));
+ entry.payment_method=methods.size===1?payment.lines[0].method:"Mixed";
+ entry.bank_name=entry.payment_method==="Bank"?payment.lines[0].bank_name:null;
+ entry.bank_payments=payment.lines;
+ entry.paid_bdt=formatBankCents(payment.cents);
  const key=JSON.stringify(entry);
  const id=editing?.id??(previousPurchase?.key===key?previousPurchase.id:crypto.randomUUID());
  if(!editing)previousPurchase={key,id};
@@ -2154,8 +2161,8 @@ let savingBankPayout=false;
 
 function resetBankSheetRows(lines=[]){
  bankMemoLines.replaceChildren();
- for(const line of lines)addBankLine(bankMemoLines,line,line.bank_name==="CASH");
- for(let i=lines.length?0:2;i>0;i--)addBankLine(bankMemoLines,{},true);
+ for(const line of lines)addBankLine(bankMemoLines,line,line.bank_name==="CASH"?"Cash":"Bank");
+ for(let i=lines.length?0:2;i>0;i--)addBankLine(bankMemoLines,{},"Cash");
  for(let i=Math.max(lines.length?1:0,5-bankMemoLines.children.length);i>0;i--){
   addBankLine(bankMemoLines);
  }
@@ -2206,15 +2213,22 @@ function updateBankMemoTotal(){
   (remaining===null?"":" · Remaining: "+fmtSar(remaining)+" SAR"):"";
 }
 
-$("addPurchaseBank").onclick=()=>{addBankLine(purchaseBankLines);updatePurchaseBankFields();previewPurchase();};
+for(const button of document.querySelectorAll("[data-purchase-method]")){
+ button.onclick=()=>{
+  const row=addBankLine(purchaseBankLines,{},button.dataset.purchaseMethod);
+  updatePurchasePaymentTotal();
+  previewPurchase();
+  row?.querySelector("input").focus();
+ };
+}
 $("addMemoBank").onclick=()=>{addBankLine(bankMemoLines);updateBankMemoTotal();};
-$("addMemoCash").onclick=()=>{addBankLine(bankMemoLines,{},true);updateBankMemoTotal();};
+$("addMemoCash").onclick=()=>{addBankLine(bankMemoLines,{},"Cash");updateBankMemoTotal();};
 for(const host of [purchaseBankLines,bankMemoLines]){
  host.onclick=event=>{
   const button=event.target.closest("[data-remove-bank]");
-  if(!button||host.children.length<=1)return;
+  if(!button||button.disabled)return;
   button.closest("tr").remove();
-  if(host===purchaseBankLines){updatePurchaseBankFields();previewPurchase();}
+  if(host===purchaseBankLines){updatePurchasePaymentTotal();previewPurchase();}
   else updateBankMemoTotal();
  };
 }
