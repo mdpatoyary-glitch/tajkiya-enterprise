@@ -315,13 +315,18 @@ tbody tr:hover{background:#f7fbfe}
 <form id="purchaseForm">
 <fieldset id="purchaseFields" disabled>
 <div class="grid">
-<div><label for="purchaseCustomer">Customer</label><select id="purchaseCustomer" name="party_id" required></select></div>
+<div><label for="purchaseCustomer">Customer</label><select id="purchaseCustomer" name="party_id" aria-describedby="purchaseCustomerId" required></select><small id="purchaseCustomerId" class="muted te-id"></small></div>
 <div><label for="purchaseDate">Date</label><input id="purchaseDate" name="purchase_date" type="date" required></div>
 <div><label for="purchaseSar">SAR Received (Optional)</label><input id="purchaseSar" name="amount_sar" type="number" min="0" max="999999999999.99" step="0.01"></div>
 <div><label for="purchaseRate">Buy Rate (BDT/SAR)</label><input id="purchaseRate" name="rate_bdt" type="number" min="0.0001" max="99999999.9999" step="0.0001" required></div>
 <div><label for="purchasePaid">BDT Paid (Actual)</label><input id="purchasePaid" name="paid_bdt" type="number" readonly></div>
 <div><label for="purchaseReference">Recipient / Reference (Optional)</label><input id="purchaseReference" name="payment_reference" maxlength="120"></div>
 <div><label for="purchaseNotes">Notes</label><input id="purchaseNotes" name="notes" maxlength="250"></div>
+</div>
+<div id="purchaseBalances" class="stats hidden" aria-label="Customer SAR balance">
+<div class="stat"><small>Old Balance</small><strong id="purchaseOldBalance">—</strong></div>
+<div class="stat"><small>This Transaction</small><strong id="purchaseBalanceChange">—</strong></div>
+<div class="stat"><small>New Total Balance</small><strong id="purchaseNewBalance">—</strong></div>
 </div>
 <fieldset>
 <legend>Payment Methods</legend>
@@ -738,6 +743,56 @@ function purchaseAdjustment(account,purchase){
  if(purchase.dutyPayout)return currency(account)==="SAR"?n(purchase.used_sar):0;
  return currency(account)==="SAR"?payoutDifferenceSr(purchaseDifference(purchase),purchase.rate_bdt):0;
 }
+function compareBalanceEntries(a,b){
+ return a.date.localeCompare(b.date)||
+  (Date.parse(a.created)||0)-(Date.parse(b.created)||0)||
+  String(a.id??"").localeCompare(String(b.id??""));
+}
+
+function purchaseBalanceDate(row){
+ return {date:row.purchase_date,created:row.created_at,id:row.id};
+}
+
+function customerOldSarBalance(account,transaction){
+ if(!account||!transaction.date||!dutyPayoutsReady)return null;
+ // A new entry follows all recorded entries on its selected date.
+ const precedes=entry=>transaction.id
+  ?compareBalanceEntries(entry,transaction)<0
+  :entry.date<=transaction.date;
+ const purchases=purchasesFor(account.id).filter(row=>precedes(purchaseBalanceDate(row)));
+ const deposits=cashDepositsFor(account.id).filter(row=>precedes({date:row.entry_date,created:row.created_at,id:row.id}));
+ let balance=customerSrBalance(purchases,deposits);
+ if(currency(account)==="SAR"){
+  balance+=opening(account);
+  for(const row of sarSales){
+   if(row.party_id===account.id&&precedes({date:row.sale_date,created:row.created_at,id:row.id})){
+    balance+=sarEntryAmount(row);
+   }
+  }
+  for(const row of sarPayments){
+   if(row.party_id===account.id&&precedes({date:row.payment_date,created:row.created_at,id:row.id})){
+    balance-=n(row.amount_sar);
+   }
+  }
+ }
+ return roundSar(balance);
+}
+
+function sarBalanceAmount(amount){
+ return (amount<0?"−":"")+fmtSar(Math.abs(amount))+" SAR";
+}
+
+function memoBalanceItems(old,change){
+ if(old===null)return [];
+ const total=roundSar(old+change);
+ const explain=amount=>sarBalanceAmount(amount)+(amount>0?" · Customer owes":amount<0?" · Due to customer":"");
+ return [
+  {label:"Old Balance",value:explain(old),fill:"#eaf0f8"},
+  {label:"This Transaction",value:(change>0?"+":"")+sarBalanceAmount(change),fill:"#e6f4f4"},
+  {label:"New Total Balance",value:explain(total),fill:"#ccede1"}
+ ];
+}
+
 function purchasePayoutText(difference,rate){
  const amount=fmtSar(Math.abs(payoutDifferenceSr(difference,rate)))+" SR";
  if(difference>0)return "SR Due: "+amount;
@@ -1085,6 +1140,7 @@ function renderPurchases(available){
  purchaseStatus.textContent=available?(customers.length?"":"Add a customer from the Customers menu first."):
   "Run the updated riyal_buy.sql in Supabase to enable this form.";
  renderPurchaseRows();
+ previewPurchase();
 }
 
 function memoWhatsAppNumber(value){
@@ -1186,8 +1242,7 @@ function openMemoShare(memo,view=window){
 
 function buildPurchaseMemo(rows){
  if(!rows.length)throw Error("Select a purchase.");
- const ordered=[...rows].sort((a,b)=>a.purchase_date.localeCompare(b.purchase_date)||
-  (a.created_at||"").localeCompare(b.created_at||""));
+ const ordered=[...rows].sort((a,b)=>compareBalanceEntries(purchaseBalanceDate(a),purchaseBalanceDate(b)));
  const customerId=ordered.every(row=>row.party_id===ordered[0].party_id)?ordered[0].party_id:null;
  const customer=partyList.find(account=>account.id===customerId);
  const sheets=ordered.map(row=>{
@@ -1198,19 +1253,23 @@ function buildPurchaseMemo(rows){
    amount_bdt:paid.toFixed(2),reference:row.payment_reference||""
   }]:[];
   const payment={lines,cents:bankMemoCents(paid.toFixed(2))};
+  const account=partyList.find(item=>item.id===row.party_id);
+  const difference=purchaseDifference(row);
   return bankMemoSheet({name:partyName(row.party_id),id:row.party_id},row.purchase_date,row.notes,payment,{
    rate:row.rate_bdt,purchase:{
     received:n(row.amount_sar),value:n(row.total_bdt),reference:row.id,
-    difference:purchaseDifference(row),paymentReference:row.bank_payments?.length?row.payment_reference:""
-   }
+    difference,paymentReference:row.bank_payments?.length?row.payment_reference:""
+   },
+   oldBalance:customerOldSarBalance(account,purchaseBalanceDate(row)),
+   balanceChange:payoutDifferenceSr(difference,row.rate_bdt)
   }).sheet;
  });
  return {title:"Riyal Buy Memo",filename:"Tajkiya-Riyal-Buy-Memo",
   customer:customerId?partyName(customerId):"Multiple Customers",customerId,phone:customer?.phone,sheets};
 }
 
-const bankMemoColors={gray:"#a6a6a6",yellow:"#ffff00",orange:"#ffa500",green:"#32a852",
- paleGreen:"#6aa84f",gold:"#f5bf09",blue:"#4a86e8"};
+const bankMemoColors={gray:"#e1e9f3",yellow:"#dbe7fb",orange:"#ffe8cb",green:"#d0eee0",
+ paleGreen:"#e8f5ef",gold:"#fff3d5",blue:"#e6f0fd"};
 
 function bankMemoRateUnits(rate){
  const units=Math.round(n(rate)*10000);
@@ -1227,7 +1286,7 @@ function bankMemoCents(amount){
  return BigInt(whole+fraction.padEnd(2,"0"));
 }
 
-function bankMemoSheet(customer,date,notes,payment,{rate,settlement,available,usedSar,purchase}){
+function bankMemoSheet(customer,date,notes,payment,{rate,settlement,available,usedSar,purchase,oldBalance=null,balanceChange=0}){
  const due=settlement===SAR_DUE_PAYOUT;
  const rateUnits=bankMemoRateUnits(rate);
  const rateText=rateUnits?fmtBuyRate(rate):"";
@@ -1252,7 +1311,7 @@ function bankMemoSheet(customer,date,notes,payment,{rate,settlement,available,us
   {label:"SR",width:14,hidden:totalSar===null},
   {label:"BALANCE",width:14,hidden:totalSar===null},
   {label:"JOMA",width:13,hidden:!showJoma},
-  {label:"TOTAL BALANCE",width:16,hidden:totalBalance===""},
+  {label:purchase?"THIS TRANSACTION":due?"SAR CHARGED":"UNUSED CASH IN",width:16,hidden:totalBalance===""},
   {label:"Recipient / Reference",width:18,hidden:!lines.some(line=>line.reference?.trim())}
  ];
  const rows=[
@@ -1285,14 +1344,14 @@ function bankMemoSheet(customer,date,notes,payment,{rate,settlement,available,us
  return {
   title:"Bank Payment Memo",filename:"Tajkiya-Bank-Payment-Memo",customer:customer.name,
   customerId:customer.id,phone:customer.phone,date,
-  sheet:{rows:visibleRows,widths,notes:purchase?[
+  sheet:{rows:visibleRows,widths,balance:memoBalanceItems(oldBalance,balanceChange),notes:purchase?[
    "Purchase value: "+fmt(purchase.value)+" BDT · "+purchasePayoutText(purchase.difference,rate),
    purchase.reference?"Reference: "+purchase.reference:"",
    purchase.paymentReference,notes
   ].filter(Boolean):[
-   due?"TOTAL BALANCE shows SAR charged on this payout.":
+   due?"SAR charged on this payout.":
     joma==null?"":
-    "TOTAL BALANCE shows the unused SAR from the selected Cash In after this payout.",
+    "Unused SAR from the selected Cash In after this payout.",
    payoutMemoNotes(notes,settlement)
   ].filter(Boolean)}
  };
@@ -1319,7 +1378,8 @@ function drawMemoSheetImage(view,memo,businessNumber){
   if(line)lines.push(line);
   return lines;
  }
- const cellFont="italic bold 30px Arial, sans-serif";
+ const cellFont="bold 30px Arial, sans-serif";
+ const summaryFont="bold 26px Arial, sans-serif";
  const footerFont="22px Arial, sans-serif";
  const sheets=(memo.sheets??[memo.sheet]).map(sheet=>{
   const widths=sheet.widths.map(percent=>width*percent/100);
@@ -1328,20 +1388,25 @@ function drawMemoSheetImage(view,memo,businessNumber){
    const height=Math.max(46,...cells.map(cell=>cell.lines.length*34+12));
    return {cells,height};
   });
+  const balance=sheet.balance.map(({label,value,fill})=>({
+   fill,label,lines:wrap(value,summaryFont,width/3-36)
+  }));
+  const balanceHeight=balance.length?58+Math.max(...balance.map(item=>item.lines.length))*30:0;
   const footer=[...sheet.notes,businessNumber?"Business WhatsApp: +"+businessNumber:""]
    .filter(Boolean).flatMap(line=>wrap(line,footerFont,width-44));
-  return {rows,widths,footer,height:rows.reduce((sum,row)=>sum+row.height,0)+footer.length*28+34};
+  return {rows,widths,balance,balanceHeight,footer,
+   height:rows.reduce((sum,row)=>sum+row.height,0)+(balanceHeight?balanceHeight+12:0)+footer.length*28+34};
  });
  canvas.width=width;
  canvas.height=sheets.reduce((sum,sheet)=>sum+sheet.height,2);
  if(canvas.height>15800)throw Error("This memo is too long for one image. Filter by date or use Print / PDF.");
  ctx.fillStyle="#fff";
  ctx.fillRect(0,0,canvas.width,canvas.height);
- ctx.strokeStyle="#111";
+ ctx.strokeStyle="#a8b7cb";
  ctx.lineWidth=2;
  ctx.textBaseline="middle";
  let y=1;
- for(const {rows,widths,footer} of sheets){
+ for(const {rows,widths,balance,balanceHeight,footer} of sheets){
   ctx.textAlign="center";
   for(const {cells,height} of rows){
    let x=1;
@@ -1357,7 +1422,23 @@ function drawMemoSheetImage(view,memo,businessNumber){
    });
    y+=height;
   }
+  if(balanceHeight){
+   y+=12;
+   const w=width/3;
+   for(const [i,item] of balance.entries()){
+    const x=i*w;
+    ctx.fillStyle=item.fill;
+    ctx.fillRect(x+4,y,w-8,balanceHeight);
+    ctx.fillStyle="#173250";
+    ctx.font=footerFont;
+    ctx.fillText(item.label,x+w/2,y+24);
+    ctx.font=summaryFont;
+    item.lines.forEach((line,j)=>ctx.fillText(line,x+w/2,y+56+j*30));
+   }
+   y+=balanceHeight;
+  }
   ctx.font=footerFont;
+  ctx.fillStyle="#173250";
   ctx.textAlign="left";
   for(const text of footer){y+=28;ctx.fillText(text,20,y);}
   y+=34;
@@ -1547,6 +1628,8 @@ function printMemoSheet(memo){
  <tbody>${rows.slice(0,-1).map(row=>tableRow(row,"td")).join("")}</tbody>
  <tfoot>${tableRow(rows.at(-1),"td")}</tfoot>
  </table></div>
+ ${sheet.balance.length?`<dl class="balance-summary">${sheet.balance.map(({label,value,fill})=>
+  `<div style="background:${fill}"><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`).join("")}</dl>`:""}
  ${sheet.notes.map(note=>`<p>${esc(note)}</p>`).join("")}</section>`;
  }).join("");
  preview.document.open();
@@ -1555,7 +1638,10 @@ function printMemoSheet(memo){
  <style>@page{size:A4 landscape;margin:9mm}body{font:14px Arial,sans-serif;color:#111;margin:14px auto;padding:0 12px;max-width:1200px}
  .controls{display:flex;gap:8px;margin-bottom:12px}.controls button{font:inherit;padding:8px 12px}
  .memo-sheet+.memo-sheet{margin-top:22px}.tablewrap{overflow:auto}table{border-collapse:collapse;width:100%;min-width:720px;table-layout:fixed;font-variant-numeric:tabular-nums}
- th,td{border:1px solid #111;padding:5px;text-align:center;overflow-wrap:anywhere;font-size:16px;font-weight:bold;font-style:italic}
+ th,td{border:1px solid #a8b7cb;padding:6px;text-align:center;overflow-wrap:anywhere;font-size:16px;font-weight:bold;color:#173250}
+ .balance-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:12px 0;color:#173250;break-inside:avoid}
+ .balance-summary div{border-radius:6px;padding:10px;overflow-wrap:anywhere}
+ .balance-summary dt{font-size:.92em}.balance-summary dd{margin:4px 0 0;font-weight:bold}
  tbody tr{height:29px}thead{display:table-header-group}tr{break-inside:avoid}tfoot{display:table-row-group}
  p{margin:7px 0}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}
  @media print{.controls{display:none}body{margin:0;padding:0;max-width:none}.memo-sheet+.memo-sheet{break-before:page;margin:0}.tablewrap{overflow:visible}
@@ -1574,18 +1660,36 @@ function printMemoSheet(memo){
 }
 
 function purchaseValueCents(){
- const amount=bankMemoCents($("purchaseSar").value||"0");
+ const received=$("purchaseSar");
+ const amount=BigInt((received.value?received.valueAsNumber:0).toFixed(2).replace(".",""));
  const rate=BigInt($("purchaseRate").valueAsNumber.toFixed(4).replace(".",""));
  return (amount*rate+5000n)/10000n;
+}
+
+function renderPurchaseBalances(change=null){
+ const account=partyList.find(row=>row.id===$("purchaseCustomer").value);
+ $("purchaseCustomerId").textContent=account?"Account ID: "+account.id:"";
+ $("purchaseBalances").classList.toggle("hidden",!account);
+ const date=$("purchaseDate").value;
+ const entry=editingPurchase?purchaseBalanceDate(editingPurchase):{date};
+ const old=customerOldSarBalance(account,entry);
+ $("purchaseOldBalance").textContent=old===null?"—":sarBalanceAmount(old);
+ $("purchaseBalanceChange").textContent=change===null?"—":
+  (change>0?"+":"")+sarBalanceAmount(change);
+ $("purchaseNewBalance").textContent=old===null||change===null?"—":sarBalanceAmount(roundSar(old+change));
 }
 
 function previewPurchase(){
  const preview=$("purchasePreview");
  preview.textContent="";
- if(!$("purchaseSar").validity.valid||!$("purchaseRate").validity.valid)return;
+ if(!$("purchaseSar").validity.valid||!$("purchaseRate").validity.valid){
+  renderPurchaseBalances();
+  return;
+ }
  const value=purchaseValueCents();
  if(value===0n&&n($("purchaseSar").value)>0){
   preview.textContent="The purchase value must be at least 0.01 BDT.";
+  renderPurchaseBalances();
   return;
  }
  const amountText=cents=>{
@@ -1593,15 +1697,19 @@ function previewPurchase(){
   return (abs/100n).toLocaleString("en-US")+"."+String(abs%100n).padStart(2,"0")+" BDT";
  };
  preview.textContent="Purchase Value: "+amountText(value);
- if(!$("purchasePaid").value)return;
+ if(!$("purchasePaid").value){renderPurchaseBalances();return;}
  const paid=bankMemoCents($("purchasePaid").value);
- const difference=paid-value;
- preview.textContent+=" · "+purchasePayoutText(Number(difference)/100,$("purchaseRate").valueAsNumber);
+ const difference=Number(paid-value)/100;
+ const rate=$("purchaseRate").valueAsNumber;
+ preview.textContent+=" · "+purchasePayoutText(difference,rate);
+ renderPurchaseBalances(payoutDifferenceSr(difference,rate));
 }
 purchaseForm.addEventListener("input",()=>{
  updatePurchasePaymentTotal();
  previewPurchase();
 });
+$("purchaseCustomer").addEventListener("change",previewPurchase);
+$("purchaseDate").addEventListener("change",previewPurchase);
 let previousPurchase=null;
 let savingPurchase=false;
 let editingPurchase=null;
@@ -1647,7 +1755,7 @@ function finishPurchaseEdit(){
   purchaseForm.elements[name].value="";
  $("purchaseBankLines").replaceChildren();
  updatePurchasePaymentTotal();
- $("purchasePreview").textContent="";
+ previewPurchase();
 }
 $("cancelPurchaseEdit").onclick=()=>{
  if(savingPurchase)return;
@@ -2403,8 +2511,16 @@ function showDraftBankMemo(share){
  try{
   const settlement=$("bankMemoDeposit").value;
   const deposit=cashDepositsFor(customer.id).find(row=>String(row.id)===settlement);
-  const memo=bankMemoSheet(customer,$("bankMemoDate").value,$("bankMemoNotes").value.trim(),payment,{
-   rate:$("bankMemoRate").value,settlement,available:deposit?bankSheetAvailable(deposit):null
+  const date=$("bankMemoDate").value;
+  const rate=$("bankMemoRate").value;
+  const rateUnits=bankMemoRateUnits(rate);
+  const postedToAccount=settlement===SAR_DUE_PAYOUT||Boolean(deposit);
+  const usedSar=rateUnits?bankMemoSar(payment.cents,rateUnits):null;
+  const entry=editingBankPayout?{date,created:editingBankPayout.created_at,id:editingBankPayout.id}:{date};
+  const memo=bankMemoSheet(customer,date,$("bankMemoNotes").value.trim(),payment,{
+   rate,settlement,available:deposit?bankSheetAvailable(deposit):null,usedSar,
+   oldBalance:postedToAccount&&usedSar!==null?customerOldSarBalance(customer,entry):null,
+   balanceChange:usedSar
   });
   if(share)openMemoShare(memo);
   else printMemoSheet(memo);
@@ -2463,7 +2579,9 @@ function renderBankMemoDeposits(){
     const deposit=deposits.find(entry=>String(entry.id)===row.deposit_id);
     const available=deposit?savedBankMemoAvailable(deposit,row):null;
     const memo=bankMemoSheet(customer,row.payout_date,row.notes,payment,{
-     rate:row.rate_bdt,settlement:row.deposit_id,available,usedSar:n(row.used_sar)
+     rate:row.rate_bdt,settlement:row.deposit_id,available,usedSar:n(row.used_sar),
+     oldBalance:customerOldSarBalance(customer,purchaseBalanceDate(dutyLedgerEntry(row))),
+     balanceChange:n(row.used_sar)
     });
     if(share)openMemoShare(memo);
     else printMemoSheet(memo);
@@ -2761,13 +2879,13 @@ function renderCustomerSheet(){
  const moneyText=unit==="SAR"?fmtSar:fmt;
  const cell=(value,format)=>value==null||value===0?"":format(value);
  $("customerSheetRows").innerHTML=
-  `<tr class="sheet-opening"><th scope="row" colspan="7">Balance Brought Forward (BF)</th><td class="sheet-balance">${moneyText(broughtForward)}</td></tr>`+
+  `<tr class="sheet-opening"><th scope="row" colspan="7">Old Balance (Brought Forward)</th><td class="sheet-balance">${moneyText(broughtForward)}</td></tr>`+
   rows.map(row=>{
    const methodClass=row.method==="Cash"?"sheet-cash":row.method==="Bank"?"sheet-bank":"";
    return `<tr><td class="${methodClass}">${esc(row.method||"—")}</td><td>${esc(row.contact)}${admin()&&row.paymentId!=null?'<button type="button" class="secondary no-print" data-sheet-payment="'+esc(row.paymentId)+'">Edit payment</button>':""}</td><td>${cell(row.bdt,fmt)}</td><td>${cell(row.rate,fmtSar)}</td><td>${cell(row.sar,fmtSar)}</td><td>${cell(row.added,moneyText)}</td><td class="sheet-joma">${cell(row.joma,moneyText)}</td><td class="sheet-balance">${moneyText(row.balance)}</td></tr>`;
   }).join("")+(rows.length?"":'<tr><td colspan="8">No transactions on this date.</td></tr>');
  $("customerSheetTotal").innerHTML=
-  `<tr><th scope="row" colspan="2">Daily Total</th><td>${fmt(totals.bdt)}</td><td></td><td>${fmtSar(totals.sar)}</td><td>${moneyText(totals.added)}</td><td>${moneyText(totals.joma)}</td><td>${moneyText(balance)} ${unit}</td></tr>`+
+  `<tr><th scope="row" colspan="2">Daily Total</th><td>${fmt(totals.bdt)}</td><td></td><td>${fmtSar(totals.sar)}</td><td>${moneyText(totals.added)}</td><td>${moneyText(totals.joma)}</td><td><small>New Total Balance</small><br>${moneyText(balance)} ${unit}</td></tr>`+
   (unit==="BDT"?`<tr><th scope="row" colspan="8">${esc(displaySrBalance(customerSrBalance(purchases.rows,deposits,date)))}</th></tr>`:"");
 }
 
