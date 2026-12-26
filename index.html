@@ -21,6 +21,9 @@ input,select,textarea{width:100%;padding:12px;border:1px solid #d4dfea;border-ra
 input:focus,select:focus{outline:2px solid #81c9e1}
 button{background:#126aab;color:white;border:0;border-radius:10px;padding:11px 15px;font:inherit;cursor:pointer;margin:3px}
 button:disabled{opacity:.5}
+#addCustomer{display:inline-flex;align-items:center;min-height:44px;background:#126aab;color:white;border-radius:10px;padding:8px 15px;margin:3px;font-weight:600}
+#addCustomer:focus-visible{outline:3px solid #0a92a6;outline-offset:2px}
+#customerFormHost{margin:0 0 14px}
 .danger{background:#ba354a}
 .secondary{background:#e7f0f8;color:#164d73}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}
@@ -547,7 +550,7 @@ if(type==="party"){
  $("accountType").value=isCustomer?"customer":"party";
  $("accountCurrency").disabled=false;
  $("currencyEditNote").classList.add("hidden");
- f.classList.toggle("hidden",isCustomer);
+ $("customerFormPanel").open=false;
  updateCurrencyForm();
 }
 const date=f.querySelector('input[type="date"]');
@@ -1990,8 +1993,8 @@ if(type==="party"){
  const isCustomer=x.party_type==="customer";
  $(isCustomer?"customerFormHost":"partyFormHost").appendChild(f);
  resetForm("party");
- f.classList.remove("hidden");
  showPage(isCustomer?"customers":"parties");
+ if(isCustomer)$("customerFormPanel").open=true;
 }else{
  showPage({sale:"sales",payment:"payments",cash:"cash"}[type]);
 }
@@ -2077,8 +2080,20 @@ const accountTypeWrap=document.createElement("div");
 accountTypeWrap.innerHTML='<label for="accountType">Account Type</label><select name="party_type" id="accountType"><option value="party">Party</option><option value="customer">Customer</option></select>';
 $("partyForm").querySelector(".grid").prepend(accountTypeWrap);
 const customerSection=document.createElement("section");customerSection.id="customers";customerSection.className="card page hidden";
-customerSection.innerHTML=`<h2>Customer Management</h2><p class="muted">Customer ID is the database account ID, not the login ID.</p><button type="button" id="addCustomer">+ Add Customer</button><div id="customerFormHost"></div><div class="tablewrap"><table><thead><tr><th>Name</th><th>Customer ID</th><th>Phone</th><th>Current Due</th><th>Action</th></tr></thead><tbody id="customerAccountRows"></tbody></table></div>`;
+customerSection.innerHTML=`<h2>Customer Management</h2><p class="muted">Customer ID is the database account ID, not the login ID.</p><details id="customerFormPanel"><summary id="addCustomer" class="no-print">+ Add Customer</summary><div id="customerFormHost"></div></details><div class="tablewrap"><table><thead><tr><th>Name</th><th>Customer ID</th><th>Phone</th><th>Current Due</th><th>Action</th></tr></thead><tbody id="customerAccountRows"></tbody></table></div>`;
 $("staff").appendChild(customerSection);
+const baseShowPage=showPage;
+showPage=function(page){
+ if(page==="parties"||page==="customers"){
+  const form=$("partyForm");
+  const host=$(page==="parties"?"partyFormHost":"customerFormHost");
+  if(form.parentElement!==host){
+   host.appendChild(form);
+   resetForm("party");
+  }
+ }
+ baseShowPage(page);
+};
 const purchaseBankLines=$("purchaseBankLines");
 const bankMemoLines=$("bankMemoLines");
 let editingBankPayout=null;
@@ -2675,25 +2690,6 @@ const partyHeader=$("parties").querySelector("thead tr");
 if(partyHeader && partyHeader.children.length===5){const th=document.createElement("th");th.textContent="Type";partyHeader.insertBefore(th,partyHeader.children[1]);}
 const baseRenderAll=renderAll;
 renderAll=function(){baseRenderAll();renderAccounts();};
-$("addCustomer").onclick=()=>{
- const form=$("partyForm");
- $("customerFormHost").appendChild(form);
- resetForm("party");
- form.classList.remove("hidden");
- form.scrollIntoView({behavior:"smooth"});
-};
-const baseShowPage=showPage;
-showPage=function(page){
- if(page==="parties"||page==="customers"){
-  const form=$("partyForm");
-  const host=$(page==="parties"?"partyFormHost":"customerFormHost");
-  if(form.parentElement!==host){
-   host.appendChild(form);
-   resetForm("party");
-  }
- }
- baseShowPage(page);
-};
 
 
 /* SAR-only transaction pages; BDT records are not touched */
