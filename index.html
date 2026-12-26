@@ -294,13 +294,13 @@ tbody tr:hover{background:#f7fbfe}
 
 <section id="purchases" class="card page hidden">
 <h2 id="purchaseTitle">Riyal Buy</h2>
-<p class="muted">Record SAR received and the BDT actually paid. Any difference goes to the customer ledger.</p>
+<p class="muted">Record the BDT paid and any SAR received. If the customer will pay later, leave SAR Received blank or enter 0.</p>
 <form id="purchaseForm">
 <fieldset id="purchaseFields" disabled>
 <div class="grid">
 <div><label for="purchaseCustomer">Customer</label><select id="purchaseCustomer" name="party_id" required></select></div>
 <div><label for="purchaseDate">Date</label><input id="purchaseDate" name="purchase_date" type="date" required></div>
-<div><label for="purchaseSar">SAR Received</label><input id="purchaseSar" name="amount_sar" type="number" min="0.01" max="999999999999.99" step="0.01" required></div>
+<div><label for="purchaseSar">SAR Received (Optional)</label><input id="purchaseSar" name="amount_sar" type="number" min="0" max="999999999999.99" step="0.01"></div>
 <div><label for="purchaseRate">Buy Rate (BDT/SAR)</label><input id="purchaseRate" name="rate_bdt" type="number" min="0.0001" max="99999999.9999" step="0.0001" required></div>
 <div><label for="purchasePaid">BDT Paid (Actual)</label><input id="purchasePaid" name="paid_bdt" type="number" readonly></div>
 <div><label for="purchaseReference">Recipient / Reference (Optional)</label><input id="purchaseReference" name="payment_reference" maxlength="120"></div>
@@ -309,9 +309,11 @@ tbody tr:hover{background:#f7fbfe}
 <fieldset>
 <legend>Payment Methods</legend>
 <div class="payment-sheet" role="region" aria-label="Riyal Buy payment methods" tabindex="0">
-<table><thead><tr><th scope="col">Method / Bank</th><th scope="col">BDT</th><th scope="col">Recipient / Reference</th><th scope="col">Action</th></tr></thead>
+<table><thead><tr><th scope="col">Method / Bank</th><th scope="col">BDT</th><th scope="col">Recipient / Reference</th><th scope="col">Handled By</th><th scope="col">Action</th></tr></thead>
 <tbody id="purchaseBankLines"></tbody></table>
 </div>
+<datalist id="purchaseHandlerNames"></datalist>
+<p id="purchaseHandlerSetup" class="muted" role="status"></p>
 <div class="actions">
 <button type="button" class="secondary" id="addPurchaseBank" data-purchase-method="Bank">+ Add Bank</button>
 <button type="button" class="secondary" id="addPurchaseBkash" data-purchase-method="bKash">+ Add bKash</button>
@@ -369,10 +371,23 @@ tbody tr:hover{background:#f7fbfe}
 <div class="actions no-print"><button type="button" id="printPurchaseMemo">Print / PDF Memo</button> <button type="button" class="secondary" id="sharePurchaseMemo">Share on WhatsApp</button></div>
 <div class="tablewrap">
 <table>
-<thead><tr><th>Date</th><th>Customer</th><th>Method / Bank</th><th>SAR Received</th><th>Rate</th><th>BDT Value</th><th>BDT Paid</th><th>Payment Balance</th><th class="no-print">Actions</th></tr></thead>
+<thead><tr><th>Date</th><th>Customer</th><th>Method / Bank</th><th>SAR Received</th><th>Rate</th><th>BDT Value</th><th>BDT Paid</th><th>Payment Balance</th><th class="no-print">Handled By</th><th class="no-print">Actions</th></tr></thead>
 <tbody id="purchaseRows"></tbody>
 </table>
 </div>
+<details class="card no-print">
+<summary><strong>Handler Payment Report</strong></summary>
+<p class="muted">BDT paid by handler. Uses the customer and date filters above.</p>
+<div><label for="purchaseHandlerFilter">Handled By</label><select id="purchaseHandlerFilter"></select></div>
+<div class="tablewrap"><table>
+<thead><tr><th scope="col">Handled By</th><th scope="col">Bank BDT</th><th scope="col">bKash BDT</th><th scope="col">Cash BDT</th><th scope="col">Total BDT</th></tr></thead>
+<tbody id="purchaseHandlerTotals"></tbody>
+</table></div>
+<div class="tablewrap"><table>
+<thead><tr><th scope="col">Date</th><th scope="col">Customer</th><th scope="col">Payment</th><th scope="col">Handled By</th><th scope="col">Reference</th><th scope="col">BDT</th></tr></thead>
+<tbody id="purchaseHandlerRows"></tbody>
+</table></div>
+</details>
 <dialog id="purchaseDeleteDialog" class="no-print" aria-labelledby="purchaseDeleteTitle" aria-describedby="purchaseDeleteDetail purchaseDeleteImpact">
  <h3 id="purchaseDeleteTitle">Delete Riyal Buy entry?</h3>
  <p id="purchaseDeleteDetail"></p>
@@ -656,23 +671,39 @@ async function loadCashEntries(){
  }
 }
 
-async function readPurchases(accountId, schema="split"){
+let purchaseHandlersReady=false;
+
+async function readPurchases(accountId, schema=accountId?"split":"handlers"){
  const rows=[];
  const limit=500;
  const baseFields="id,party_id,purchase_date,amount_sar,rate_bdt,total_bdt,notes,created_at";
  const payoutFields=",paid_bdt,payment_method,bank_name,payment_reference";
- const fields=baseFields+(schema==="legacy"?"":payoutFields)+(schema==="split"?",bank_payments":"");
+ const hasLines=schema==="handlers"||schema==="split";
+ const fields=baseFields+(schema==="legacy"?"":payoutFields)+(hasLines?",bank_payments":"")+
+  (schema==="handlers"?",payment_revision":"");
  for(let offset=0;;offset+=limit){
   let query=db.from("riyal_purchases").select(fields);
   if(accountId)query=query.eq("party_id",accountId);
   const {data,error}=await query.order("purchase_date",{ascending:false})
    .order("id",{ascending:false}).range(offset,offset+limit-1);
   if(error?.code==="42P01"||error?.code==="PGRST205")return {rows:[],ready:false};
-  if(error?.code==="42703"&&schema!=="legacy")
-   return readPurchases(accountId,schema==="split"?"payout":"legacy");
+  if(error?.code==="42703"&&schema!=="legacy"){
+   const fallback={handlers:"split",split:"payout",payout:"legacy"};
+   return readPurchases(accountId,fallback[schema]);
+  }
   if(error)throw error;
+  if(schema==="handlers"&&data.length){
+   const handlers=check(await db.rpc("read_riyal_payment_handlers",{p_ids:data.map(row=>row.id)}));
+   const byId=new Map(handlers.map(row=>[row.id,row]));
+   for(const row of data){
+    const record=byId.get(row.id);
+    if(record?.payment_revision!==row.payment_revision)
+     throw Error("A Riyal Buy payment changed. Refresh Data to retry.");
+    row.payment_handlers=record.payment_handlers;
+   }
+  }
   rows.push(...data);
-  if(data.length<limit)return {rows,ready:schema==="split"};
+  if(data.length<limit)return {rows,ready:hasLines,handlersReady:schema==="handlers"};
  }
 }
 
@@ -805,7 +836,7 @@ async function readAccountPurchases(accountId){
 }
 
 function purchaseCashEntries(){
- return purchaseList.map(purchase=>({
+ return purchaseList.filter(purchase=>n(purchase.amount_sar)>0).map(purchase=>({
   id:purchase.id,entry_date:purchase.purchase_date,created_at:purchase.created_at,
   entry_type:"in",amount_sar:purchase.amount_sar,person_name:partyName(purchase.party_id),
   notes:purchaseDescription(purchase),linkedPurchase:true
@@ -826,6 +857,7 @@ readPurchases(),readDutyPayouts()
 partyList=p;saleList=s;paymentList=r;
 sarSales=ss;sarPayments=sp;
 purchaseList=purchases.rows;
+purchaseHandlersReady=Boolean(purchases.handlersReady);
 dutyPayoutList=dutyPayouts.rows;
 dutyPayoutsReady=dutyPayouts.ready;
 const payoutNotice=$("payoutBalanceNotice");
@@ -931,17 +963,63 @@ function purchaseMemoCells(purchase){
   purchasePayoutText(difference,purchase.rate_bdt)];
 }
 
+function purchaseHandlerKey(name){
+ return name.trim().replace(/^@\s*/,"").replace(/\s+/g," ").toLowerCase();
+}
+
+function renderPurchaseHandlerReport(rows){
+ const names=new Map();
+ for(const purchase of purchaseList){
+  for(const name of purchase.payment_handlers??[]){
+   if(name)names.set(purchaseHandlerKey(name),name);
+  }
+ }
+ const select=$("purchaseHandlerFilter");
+ const selected=select.value;
+ const options=[...names].sort((a,b)=>a[1].localeCompare(b[1]));
+ select.replaceChildren(new Option("All handlers",""),
+  ...options.map(([key,name])=>new Option(name,key)));
+ if(names.has(selected))select.value=selected;
+ $("purchaseHandlerNames").replaceChildren(...options.map(([,name])=>new Option(name,name)));
+ const totals=new Map();
+ const details=[];
+ for(const purchase of rows){
+  for(const [index,line] of (purchase.bank_payments??[]).entries()){
+   const name=purchase.payment_handlers?.[index];
+   if(!name)continue;
+   const key=purchaseHandlerKey(name);
+   if(select.value&&select.value!==key)continue;
+   const method=line.method??"Bank";
+   const cents=bankMemoCents(line.amount_bdt);
+   const amounts=totals.get(key)??{Bank:0n,bKash:0n,Cash:0n};
+   amounts[method]+=cents;
+   totals.set(key,amounts);
+   details.push([purchase.purchase_date,partyName(purchase.party_id),purchaseLineLabel(line),
+    names.get(key),line.reference,fmt(line.amount_bdt)]);
+  }
+ }
+ const tableRows=(items,count)=>items.map(cells=>"<tr>"+cells.map(cell=>`<td>${esc(cell)}</td>`).join("")+"</tr>").join("")||
+  `<tr><td colspan="${count}">No matching payments.</td></tr>`;
+ $("purchaseHandlerTotals").innerHTML=tableRows([...totals].map(([key,amount])=>[
+  names.get(key),...[amount.Bank,amount.bKash,amount.Cash,amount.Bank+amount.bKash+amount.Cash]
+   .map(cents=>fmt(formatBankCents(cents)))
+ ]),5);
+ $("purchaseHandlerRows").innerHTML=tableRows(details,6);
+}
+
 function renderPurchaseRows(){
  const rows=filteredPurchases();
  $("purchaseRows").innerHTML=rows.map(purchase=>`<tr>
   ${purchaseMemoCells(purchase).map(value=>`<td>${esc(value)}</td>`).join("")}
+  <td class="no-print">${esc([...new Set((purchase.payment_handlers??[]).filter(Boolean))].join(", "))}</td>
   <td class="no-print"><button type="button" class="secondary" data-purchase-memo="${esc(purchase.id)}">Memo</button>
   <button type="button" class="secondary" data-purchase-share="${esc(purchase.id)}">Share on WhatsApp</button>
   ${admin()?`<button type="button" data-purchase-edit="${esc(purchase.id)}">Edit Payment</button>
   <button type="button" class="danger" data-purchase-delete="${esc(purchase.id)}">Delete</button>`:""}</td></tr>`
- ).join("")||'<tr><td colspan="9">No matching purchases.</td></tr>';
+ ).join("")||'<tr><td colspan="10">No matching purchases.</td></tr>';
  $("printPurchaseMemo").disabled=!rows.length;
  $("sharePurchaseMemo").disabled=!rows.length;
+ renderPurchaseHandlerReport(rows);
 }
 
 function renderPurchases(available){
@@ -954,6 +1032,9 @@ function renderPurchases(available){
   if(customers.some(p=>p.id===selected))select.value=selected;
  }
  $("purchaseFields").disabled=!available||savingPurchase;
+ $("purchaseHandlerSetup").textContent=purchaseHandlersReady?"":
+  "Run riyal_buy_payment_handlers.sql in Supabase to record who handled each payment.";
+ for(const input of purchaseBankLines.querySelectorAll("[data-handler]"))input.disabled=!purchaseHandlersReady;
  $("bankMemoSetup").classList.toggle("hidden",dutyPayoutsReady);
  $("bankMemoSetup").textContent=dutyPayoutsReady?"":"Run the updated riyal_buy.sql in Supabase to save payouts from earlier deposits.";
  $("saveBankMemo").disabled=!dutyPayoutsReady||savingBankPayout;
@@ -1250,6 +1331,7 @@ function printPurchaseMemo(rows){
 
 $("purchaseMemoCustomer").addEventListener("change",renderPurchaseRows);
 $("purchaseMemoDate").addEventListener("input",renderPurchaseRows);
+$("purchaseHandlerFilter").addEventListener("change",()=>renderPurchaseHandlerReport(filteredPurchases()));
 $("printPurchaseMemo").onclick=()=>printPurchaseMemo(filteredPurchases());
 function sharePurchaseRows(rows){
  try{
@@ -1338,10 +1420,16 @@ function addBankLine(host,line={},method=line.method??"Bank"){
  <td><input data-amount aria-label="Amount (BDT)" type="number" min="${isMemo?"0.01":"0"}" max="999999999999999.99" step="0.01"></td>
  ${isMemo?'<td data-line-rate>—</td><td data-line-sar>—</td><td data-line-balance>—</td>':""}
  <td><input data-reference aria-label="${method==="bKash"?"bKash transaction reference":"Recipient or reference"}" placeholder="${method==="bKash"?"Transaction reference":"Optional"}" maxlength="120"></td>
+ ${isMemo?"":'<td><input data-handler list="purchaseHandlerNames" aria-label="Handled by" placeholder="Name or @mention" maxlength="80"></td>'}
  <td><button type="button" class="secondary" data-remove-bank aria-label="Remove payment row">Remove</button></td>`;
  if(isBank)row.querySelector("[data-bank-name]").value=line.bank_name??"";
  row.querySelector("[data-amount]").value=line.amount_bdt??"";
  row.querySelector("[data-reference]").value=line.reference??"";
+ if(!isMemo){
+  const handler=row.querySelector("[data-handler]");
+  handler.value=line.handler??"";
+  handler.disabled=!purchaseHandlersReady;
+ }
  host.appendChild(row);
  syncBankLineFields(host);
  return row;
@@ -1353,7 +1441,9 @@ function syncBankLineFields(host){
   const bank=row.querySelector("[data-bank-name]");
   const amount=row.querySelector("[data-amount]");
   const reference=row.querySelector("[data-reference]");
-  const active=Boolean(amount.value||amount.validity.badInput||bank?.value.trim()||reference.value.trim());
+  const handler=row.querySelector("[data-handler]");
+  const active=Boolean(amount.value||amount.validity.badInput||bank?.value.trim()||reference.value.trim()||
+   (handler&&!handler.disabled&&handler.value.trim()));
   amount.required=active;
   if(bank)bank.required=active;
   reference.required=active&&row.dataset.method==="bKash";
@@ -1367,6 +1457,7 @@ function syncBankLineFields(host){
 function readBankLines(host){
  let cents=0n;
  const lines=[];
+ const handlers=[];
  for(const row of host.children){
   const amount=row.querySelector("[data-amount]");
   if(!amount.required&&!amount.value&&!amount.validity.badInput)continue;
@@ -1378,10 +1469,15 @@ function readBankLines(host){
   const fixed=match[1]+"."+(match[2]||"").padEnd(2,"0");
   cents+=BigInt(fixed.replace(".",""));
   const line={bank_name:bank,amount_bdt:fixed,reference};
-  if(host.id!=="bankMemoLines")line.method=method;
+  if(host.id!=="bankMemoLines"){
+   line.method=method;
+   const input=row.querySelector("[data-handler]");
+   const name=input?.disabled?"":input?.value.trim();
+   handlers.push(name&&purchaseHandlerKey(name)?name:null);
+  }
   lines.push(line);
  }
- return lines.length?{lines,cents}:null;
+ return lines.length?{lines,cents,handlers}:null;
 }
 
 function updatePurchasePaymentTotal(){
@@ -1432,7 +1528,7 @@ function printMemoSheet(memo){
 }
 
 function purchaseValueCents(){
- const amount=BigInt($("purchaseSar").valueAsNumber.toFixed(2).replace(".",""));
+ const amount=bankMemoCents($("purchaseSar").value||"0");
  const rate=BigInt($("purchaseRate").valueAsNumber.toFixed(4).replace(".",""));
  return (amount*rate+5000n)/10000n;
 }
@@ -1442,7 +1538,7 @@ function previewPurchase(){
  preview.textContent="";
  if(!$("purchaseSar").validity.valid||!$("purchaseRate").validity.valid)return;
  const value=purchaseValueCents();
- if(value===0n){
+ if(value===0n&&n($("purchaseSar").value)>0){
   preview.textContent="The purchase value must be at least 0.01 BDT.";
   return;
  }
@@ -1480,7 +1576,9 @@ function editPurchasePayment(row){
    amount_bdt:purchasePaid(row),reference:row.payment_reference
   });
  }
- for(const line of lines)addBankLine(purchaseBankLines,line);
+ for(const [index,line] of lines.entries()){
+  addBankLine(purchaseBankLines,{...line,handler:row.payment_handlers?.[index]});
+ }
  for(const name of purchaseDetails)purchaseForm.elements[name].disabled=true;
  $("purchaseTitle").textContent="Edit Purchase Payment";
  $("savePurchase").textContent="Update Payment";
@@ -1526,10 +1624,16 @@ purchaseForm.addEventListener("submit",async event=>{
   purchaseStatus.textContent="Select a customer.";
   return;
  }
- if(purchaseValueCents()===0n){
+ const sarReceived=n(editing?.amount_sar??entry.amount_sar);
+ if(sarReceived>0&&purchaseValueCents()===0n){
   purchaseStatus.textContent="The purchase value must be at least 0.01 BDT.";
   return;
  }
+ if(sarReceived===0&&payment.cents===0n){
+  purchaseStatus.textContent="Enter a BDT payment amount when no SAR has been received.";
+  return;
+ }
+ if(!editing)entry.amount_sar=entry.amount_sar||"0";
  entry.notes=entry.notes.trim();
  entry.payment_reference=entry.payment_reference.trim()||null;
  const methods=new Set(payment.lines.map(line=>line.method));
@@ -1537,6 +1641,7 @@ purchaseForm.addEventListener("submit",async event=>{
  entry.bank_name=entry.payment_method==="Bank"?payment.lines[0].bank_name:null;
  entry.bank_payments=payment.lines;
  entry.paid_bdt=formatBankCents(payment.cents);
+ if(purchaseHandlersReady)entry.payment_handlers=payment.handlers.some(Boolean)?payment.handlers:null;
  const key=JSON.stringify(entry);
  const id=editing?.id??(previousPurchase?.key===key?previousPurchase.id:crypto.randomUUID());
  if(!editing)previousPurchase={key,id};
@@ -1546,10 +1651,17 @@ purchaseForm.addEventListener("submit",async event=>{
  try{
   if(editing){
    const {party_id,...payment}=entry;
-   let update=db.from("riyal_purchases").update(payment).eq("id",id);
-   for(const name of Object.keys(payment))
-    update=editing[name]==null?update.is(name,null):
-     update.eq(name,name==="bank_payments"?JSON.stringify(editing[name]):editing[name]);
+   let update;
+   if(purchaseHandlersReady){
+    if(editing.payment_revision==null)throw Error("Reload and reopen the payment.");
+    update=db.from("riyal_purchases").update({...payment,payment_revision:editing.payment_revision+1})
+     .eq("id",id).eq("payment_revision",editing.payment_revision);
+   }else{
+    update=db.from("riyal_purchases").update(payment).eq("id",id);
+    for(const name of Object.keys(payment))
+     update=editing[name]==null?update.is(name,null):
+      update.eq(name,name==="bank_payments"?JSON.stringify(editing[name]):editing[name]);
+   }
    const changed=check(await update.select("id").maybeSingle());
    if(!changed)throw Error("The payment changed or access was denied. Reload and reopen the payment.");
   }else{
