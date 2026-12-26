@@ -150,6 +150,9 @@ tbody tr:hover{background:#f7fbfe}
 .payment-sheet{margin:12px 0;border:1px solid #65758a;border-radius:8px;overflow:auto}
 .payment-sheet:focus-visible{outline:3px solid #0a92a6}
 .payment-sheet table{min-width:825px;font-variant-numeric:tabular-nums}
+#purchaseForm .payment-sheet table{min-width:650px}
+#purchaseForm .payment-sheet [data-handler]{min-width:135px}
+#purchaseForm .payment-sheet [data-amount]{min-width:90px}
 .payment-sheet th,.payment-sheet td{padding:5px;border:1px solid #65758a;text-align:center;white-space:nowrap;color:#18223a}
 .payment-sheet thead th{background:#cdd2da}
 .payment-sheet thead th:first-child,.payment-sheet tfoot th,.payment-sheet tfoot td{background:#fff16c}
@@ -241,6 +244,20 @@ tbody tr:hover{background:#f7fbfe}
 <div class="stat"><small>Cash on Hand · BDT Equivalent</small><strong id="dashboardCashBdt" aria-live="polite">—</strong></div>
 </div>
 </section>
+<section class="card" aria-labelledby="dashboardHandlerHeading">
+<h3 id="dashboardHandlerHeading">Bank Work &amp; bKash Providers</h3>
+<div class="grid">
+<div><label for="dashboardHandlerDate">Work Date</label><input id="dashboardHandlerDate" type="date"></div>
+<div><label for="dashboardHandlerMethod">Riyal Buy Payment Method</label><select id="dashboardHandlerMethod">
+<option value="Bank">Bank Work</option><option value="bKash">bKash Providers</option>
+</select></div>
+</div>
+<p id="dashboardHandlerStatus" class="muted" role="status"></p>
+<div class="tablewrap"><table>
+<thead><tr><th scope="col">Handler ID / Name</th><th scope="col">Payments</th><th scope="col">BDT Paid</th></tr></thead>
+<tbody id="dashboardHandlerRows"></tbody>
+</table></div>
+</section>
 </section>
 
 <section id="parties" class="card page hidden">
@@ -308,8 +325,9 @@ tbody tr:hover{background:#f7fbfe}
 </div>
 <fieldset>
 <legend>Payment Methods</legend>
+<p class="muted">Use <strong>Handler ID / @mention</strong> to record who made each payment.</p>
 <div class="payment-sheet" role="region" aria-label="Riyal Buy payment methods" tabindex="0">
-<table><thead><tr><th scope="col">Method / Bank</th><th scope="col">BDT</th><th scope="col">Recipient / Reference</th><th scope="col">Handled By</th><th scope="col">Action</th></tr></thead>
+<table><thead><tr><th scope="col">Method / Bank</th><th scope="col">BDT</th><th scope="col">Handler ID / @mention</th><th scope="col">Recipient / Reference</th><th scope="col">Action</th></tr></thead>
 <tbody id="purchaseBankLines"></tbody></table>
 </div>
 <datalist id="purchaseHandlerNames"></datalist>
@@ -967,6 +985,40 @@ function purchaseHandlerKey(name){
  return name.trim().replace(/^@\s*/,"").replace(/\s+/g," ").toLowerCase();
 }
 
+function purchaseHandlerEntries(rows){
+ return rows.flatMap(purchase=>(purchase.bank_payments??[]).flatMap((line,index)=>{
+  const name=purchase.payment_handlers?.[index];
+  const key=name?purchaseHandlerKey(name):"";
+  if(!key)return [];
+  return [{purchase,line,name,key,method:line.method??"Bank",cents:bankMemoCents(line.amount_bdt)}];
+ }));
+}
+
+function purchaseHandlerTableRows(items,count){
+ return items.map(cells=>"<tr>"+cells.map(cell=>`<td>${esc(cell)}</td>`).join("")+"</tr>").join("")||
+  `<tr><td colspan="${count}">No matching payments.</td></tr>`;
+}
+
+function renderDashboardHandlers(){
+ const day=$("dashboardHandlerDate").value;
+ const method=$("dashboardHandlerMethod").value;
+ const groups=new Map();
+ const entries=purchaseHandlerEntries(purchaseList.filter(row=>!day||row.purchase_date===day));
+ for(const entry of entries){
+  if(entry.method!==method||entry.cents===0n)continue;
+  const group=groups.get(entry.key)??{name:entry.name,count:0,cents:0n};
+  group.count++;
+  group.cents+=entry.cents;
+  groups.set(entry.key,group);
+ }
+ $("dashboardHandlerRows").innerHTML=purchaseHandlerTableRows(
+  [...groups.values()].sort((a,b)=>a.name.localeCompare(b.name))
+   .map(group=>[group.name,group.count,fmt(formatBankCents(group.cents))]),3);
+ $("dashboardHandlerStatus").textContent=purchaseHandlersReady?
+  (day?"Showing payments for "+day+". Clear the date to view all dates.":"Showing payments for all dates."):
+  "Run riyal_buy_dashboard_setup.sql in Supabase to enable handler tracking.";
+}
+
 function renderPurchaseHandlerReport(rows){
  const names=new Map();
  for(const purchase of purchaseList){
@@ -983,28 +1035,19 @@ function renderPurchaseHandlerReport(rows){
  $("purchaseHandlerNames").replaceChildren(...options.map(([,name])=>new Option(name,name)));
  const totals=new Map();
  const details=[];
- for(const purchase of rows){
-  for(const [index,line] of (purchase.bank_payments??[]).entries()){
-   const name=purchase.payment_handlers?.[index];
-   if(!name)continue;
-   const key=purchaseHandlerKey(name);
-   if(select.value&&select.value!==key)continue;
-   const method=line.method??"Bank";
-   const cents=bankMemoCents(line.amount_bdt);
-   const amounts=totals.get(key)??{Bank:0n,bKash:0n,Cash:0n};
-   amounts[method]+=cents;
-   totals.set(key,amounts);
-   details.push([purchase.purchase_date,partyName(purchase.party_id),purchaseLineLabel(line),
-    names.get(key),line.reference,fmt(line.amount_bdt)]);
-  }
+ for(const {purchase,line,key,method,cents} of purchaseHandlerEntries(rows)){
+  if(select.value&&select.value!==key)continue;
+  const amounts=totals.get(key)??{Bank:0n,bKash:0n,Cash:0n};
+  amounts[method]+=cents;
+  totals.set(key,amounts);
+  details.push([purchase.purchase_date,partyName(purchase.party_id),purchaseLineLabel(line),
+   names.get(key),line.reference,fmt(line.amount_bdt)]);
  }
- const tableRows=(items,count)=>items.map(cells=>"<tr>"+cells.map(cell=>`<td>${esc(cell)}</td>`).join("")+"</tr>").join("")||
-  `<tr><td colspan="${count}">No matching payments.</td></tr>`;
- $("purchaseHandlerTotals").innerHTML=tableRows([...totals].map(([key,amount])=>[
+ $("purchaseHandlerTotals").innerHTML=purchaseHandlerTableRows([...totals].map(([key,amount])=>[
   names.get(key),...[amount.Bank,amount.bKash,amount.Cash,amount.Bank+amount.bKash+amount.Cash]
    .map(cents=>fmt(formatBankCents(cents)))
  ]),5);
- $("purchaseHandlerRows").innerHTML=tableRows(details,6);
+ $("purchaseHandlerRows").innerHTML=purchaseHandlerTableRows(details,6);
 }
 
 function renderPurchaseRows(){
@@ -1020,6 +1063,7 @@ function renderPurchaseRows(){
  $("printPurchaseMemo").disabled=!rows.length;
  $("sharePurchaseMemo").disabled=!rows.length;
  renderPurchaseHandlerReport(rows);
+ renderDashboardHandlers();
 }
 
 function renderPurchases(available){
@@ -1033,7 +1077,7 @@ function renderPurchases(available){
  }
  $("purchaseFields").disabled=!available||savingPurchase;
  $("purchaseHandlerSetup").textContent=purchaseHandlersReady?"":
-  "Run riyal_buy_payment_handlers.sql in Supabase to record who handled each payment.";
+  "Run riyal_buy_dashboard_setup.sql in Supabase to record who handled each payment.";
  for(const input of purchaseBankLines.querySelectorAll("[data-handler]"))input.disabled=!purchaseHandlersReady;
  $("bankMemoSetup").classList.toggle("hidden",dutyPayoutsReady);
  $("bankMemoSetup").textContent=dutyPayoutsReady?"":"Run the updated riyal_buy.sql in Supabase to save payouts from earlier deposits.";
@@ -1332,6 +1376,8 @@ function printPurchaseMemo(rows){
 $("purchaseMemoCustomer").addEventListener("change",renderPurchaseRows);
 $("purchaseMemoDate").addEventListener("input",renderPurchaseRows);
 $("purchaseHandlerFilter").addEventListener("change",()=>renderPurchaseHandlerReport(filteredPurchases()));
+$("dashboardHandlerDate").addEventListener("change",renderDashboardHandlers);
+$("dashboardHandlerMethod").addEventListener("change",renderDashboardHandlers);
 $("printPurchaseMemo").onclick=()=>printPurchaseMemo(filteredPurchases());
 function sharePurchaseRows(rows){
  try{
@@ -1419,8 +1465,8 @@ function addBankLine(host,line={},method=line.method??"Bank"){
   '<span class="sheet-type">BANK</span><input data-bank-name aria-label="Bank name" placeholder="Type bank name" maxlength="100">':"bKash"}</td>
  <td><input data-amount aria-label="Amount (BDT)" type="number" min="${isMemo?"0.01":"0"}" max="999999999999999.99" step="0.01"></td>
  ${isMemo?'<td data-line-rate>—</td><td data-line-sar>—</td><td data-line-balance>—</td>':""}
+ ${isMemo?"":'<td><input data-handler list="purchaseHandlerNames" aria-label="Handler ID or mention" placeholder="ID or @mention" maxlength="80"></td>'}
  <td><input data-reference aria-label="${method==="bKash"?"bKash transaction reference":"Recipient or reference"}" placeholder="${method==="bKash"?"Transaction reference":"Optional"}" maxlength="120"></td>
- ${isMemo?"":'<td><input data-handler list="purchaseHandlerNames" aria-label="Handled by" placeholder="Name or @mention" maxlength="80"></td>'}
  <td><button type="button" class="secondary" data-remove-bank aria-label="Remove payment row">Remove</button></td>`;
  if(isBank)row.querySelector("[data-bank-name]").value=line.bank_name??"";
  row.querySelector("[data-amount]").value=line.amount_bdt??"";
