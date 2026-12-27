@@ -226,8 +226,8 @@ tbody tr:hover{background:#f7fbfe}
 </div>
 <div class="card"><h3>Add Settlement Person</h3><form id="bdtSetPersonForm"><div class="grid"><div><label>Person Name</label><input name="name" required maxlength="120"></div><div><label>Opening Balance (BDT)</label><input name="opening_balance" type="number" step="0.01" value="0" required></div></div><button type="submit">Save Person</button></form></div>
 <div class="card"><h3>New Work / Settlement Entry</h3><form id="bdtSetEntryForm"><div class="grid"><div><label>Person</label><select name="person_id" id="bdtSetPersonSelect" required><option value="">Select person</option></select></div><div><label>Date</label><input name="entry_date" type="date" required></div><div><label>Receive (BDT)</label><input name="receive_amount" type="number" min="0" step="0.01" value="0" required></div><div><label>Bank (BDT)</label><input name="bank_amount" type="number" min="0" step="0.01" value="0" required></div><div><label>Commission (auto: ৳100 per lakh)</label><input name="commission_amount" id="bdtSetCommissionInput" type="number" step="0.01" value="0" readonly></div><div><label>Note</label><input name="notes" maxlength="250"></div></div><button type="submit">Save Entry</button></form></div>
-<div class="card"><h3>Person Accounts</h3><div class="tablewrap"><table><thead><tr><th>Name</th><th>Opening</th><th>Total Receive</th><th>Total Bank</th><th>Commission</th><th>Current Balance</th></tr></thead><tbody id="bdtSetPeopleRows"></tbody></table></div></div>
-<div class="card"><h3>Transaction History</h3><div class="tablewrap"><table><thead><tr><th>Date</th><th>Person</th><th>Receive</th><th>Bank</th><th>Commission</th><th>Balance After Entry</th><th>Note</th></tr></thead><tbody id="bdtSetEntryRows"></tbody></table></div></div>
+<div class="card"><h3>Person Accounts</h3><div class="tablewrap"><table><thead><tr><th>Name</th><th>Actions</th><th>Opening</th><th>Total Receive</th><th>Total Bank</th><th>Commission</th><th>Current Balance</th></tr></thead><tbody id="bdtSetPeopleRows"></tbody></table></div></div>
+<div class="card"><h3>Transaction History</h3><div class="tablewrap"><table><thead><tr><th>Date</th><th>Person</th><th>Receive</th><th>Bank</th><th>Commission</th><th>Balance After Entry</th><th>Note</th><th>Actions</th></tr></thead><tbody id="bdtSetEntryRows"></tbody></table></div></div>
 </section>
 <section id="dashboard" class="card page">
 <h2>Business Dashboard</h2>
@@ -3267,9 +3267,44 @@ function bdtSetTotals(personId){
 function renderBdtSettlement(){
  const t=bdtSetTotals();$('bdtSetReceive').textContent=bdtSetMoney(t.receive);$('bdtSetBank').textContent=bdtSetMoney(t.bank);$('bdtSetCommission').textContent=bdtSetMoney(t.commission);$('bdtSetBalance').textContent=bdtSetMoney(t.balance);
  $('bdtSetPersonSelect').innerHTML='<option value="">Select person</option>'+bdtSetPeople.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
- $('bdtSetPeopleRows').innerHTML=bdtSetPeople.map(p=>{const x=bdtSetTotals(p.id);return `<tr><td>${esc(p.name)}</td><td>${bdtSetMoney(p.opening_balance)}</td><td>${bdtSetMoney(x.receive)}</td><td>${bdtSetMoney(x.bank)}</td><td>${bdtSetMoney(x.commission)}</td><td><b>${bdtSetMoney(x.balance)}</b></td></tr>`}).join('')||'<tr><td colspan="6">No persons added yet.</td></tr>';
- let running={};$('bdtSetEntryRows').innerHTML=bdtSetEntries.map(e=>{const p=bdtSetPeople.find(x=>String(x.id)===String(e.person_id));const k=String(e.person_id);running[k]=(running[k]??n(p?.opening_balance))+n(e.receive_amount)-n(e.bank_amount)+n(e.commission_amount);return `<tr><td>${esc(e.entry_date)}</td><td>${esc(p?.name||'Unknown')}</td><td>${bdtSetMoney(e.receive_amount)}</td><td>${bdtSetMoney(e.bank_amount)}</td><td>${bdtSetMoney(e.commission_amount)}</td><td>${bdtSetMoney(running[k])}</td><td>${esc(e.notes||'')}</td></tr>`}).join('')||'<tr><td colspan="7">No transactions yet.</td></tr>';
+ $('bdtSetPeopleRows').innerHTML=bdtSetPeople.map(p=>{const x=bdtSetTotals(p.id);return `<tr><td>${esc(p.name)}</td><td><button type="button" class="secondary" data-bdt-person-edit="${esc(p.id)}">Edit</button> <button type="button" class="danger" data-bdt-person-delete="${esc(p.id)}">Delete</button></td><td>${bdtSetMoney(p.opening_balance)}</td><td>${bdtSetMoney(x.receive)}</td><td>${bdtSetMoney(x.bank)}</td><td>${bdtSetMoney(x.commission)}</td><td><b>${bdtSetMoney(x.balance)}</b></td></tr>`}).join('')||'<tr><td colspan="7">No persons added yet.</td></tr>';
+ let running={};$('bdtSetEntryRows').innerHTML=bdtSetEntries.map(e=>{const p=bdtSetPeople.find(x=>String(x.id)===String(e.person_id));const k=String(e.person_id);running[k]=(running[k]??n(p?.opening_balance))+n(e.receive_amount)-n(e.bank_amount)+n(e.commission_amount);return `<tr><td>${esc(e.entry_date)}</td><td>${esc(p?.name||'Unknown')}</td><td>${bdtSetMoney(e.receive_amount)}</td><td>${bdtSetMoney(e.bank_amount)}</td><td>${bdtSetMoney(e.commission_amount)}</td><td>${bdtSetMoney(running[k])}</td><td>${esc(e.notes||'')}</td><td><button type="button" class="secondary" data-bdt-entry-edit="${esc(e.id)}">Edit</button> <button type="button" class="danger" data-bdt-entry-delete="${esc(e.id)}">Delete</button></td></tr>`}).join('')||'<tr><td colspan="8">No transactions yet.</td></tr>';
 }
+
+// BDT Settlement edit/delete actions
+$('bdtSetPeopleRows').addEventListener('click',async e=>{
+ const eb=e.target.closest('[data-bdt-person-edit]'),dbtn=e.target.closest('[data-bdt-person-delete]');
+ try{
+  if(eb){const p=bdtSetPeople.find(x=>String(x.id)===eb.dataset.bdtPersonEdit);if(!p)return;
+   const name=prompt('Person name:',p.name);if(name===null)return;if(!name.trim()){alert('Name cannot be empty.');return;}
+   const opening=prompt('Opening Balance (BDT):',String(n(p.opening_balance)));if(opening===null)return;if(!Number.isFinite(Number(opening))){alert('Enter a valid amount.');return;}
+   check(await db.from('bdt_settlement_people').update({name:name.trim(),opening_balance:n(opening)}).eq('id',p.id));await loadBdtSettlement();msg('Settlement person updated.');
+  }
+  if(dbtn){const p=bdtSetPeople.find(x=>String(x.id)===dbtn.dataset.bdtPersonDelete);if(!p)return;
+   if(bdtSetEntries.some(x=>String(x.person_id)===String(p.id))){alert('এই ব্যক্তির লেনদেন আছে। আগে Entry-গুলো Delete করুন, তারপর Person Delete করতে পারবেন।');return;}
+   if(!confirm(`Delete ${p.name}? This cannot be undone.`))return;
+   check(await db.from('bdt_settlement_people').delete().eq('id',p.id));await loadBdtSettlement();msg('Settlement person deleted.');
+  }
+ }catch(err){msg('Person action error: '+err.message,true)}
+});
+$('bdtSetEntryRows').addEventListener('click',async e=>{
+ const eb=e.target.closest('[data-bdt-entry-edit]'),dbtn=e.target.closest('[data-bdt-entry-delete]');
+ try{
+  if(eb){const x=bdtSetEntries.find(z=>String(z.id)===eb.dataset.bdtEntryEdit);if(!x)return;
+   const date=prompt('Date (YYYY-MM-DD):',x.entry_date);if(date===null)return;
+   const receive=prompt('Receive (BDT):',String(n(x.receive_amount)));if(receive===null)return;
+   const bank=prompt('Bank (BDT):',String(n(x.bank_amount)));if(bank===null)return;
+   const notes=prompt('Note:',x.notes||'');if(notes===null)return;
+   if(!date||!Number.isFinite(Number(receive))||!Number.isFinite(Number(bank))){alert('Please enter valid date and amounts.');return;}
+   check(await db.from('bdt_settlement_entries').update({entry_date:date,receive_amount:n(receive),bank_amount:n(bank),commission_amount:n(receive)/100000*100,notes:notes||null}).eq('id',x.id));await loadBdtSettlement();msg('Settlement entry updated.');
+  }
+  if(dbtn){const x=bdtSetEntries.find(z=>String(z.id)===dbtn.dataset.bdtEntryDelete);if(!x)return;
+   if(!confirm('Delete this settlement entry? This cannot be undone.'))return;
+   check(await db.from('bdt_settlement_entries').delete().eq('id',x.id));await loadBdtSettlement();msg('Settlement entry deleted.');
+  }
+ }catch(err){msg('Entry action error: '+err.message,true)}
+});
+
 $('bdtSetEntryForm').elements.entry_date.value=today();
 $('bdtSetEntryForm').elements.receive_amount.addEventListener('input',()=>{$('bdtSetCommissionInput').value=(n($('bdtSetEntryForm').elements.receive_amount.value)/100000*100).toFixed(2)});
 $('bdtSetPersonForm').addEventListener('submit',async e=>{e.preventDefault();const form=e.currentTarget;try{const d=formData(form);d.opening_balance=n(d.opening_balance);check(await db.from('bdt_settlement_people').insert({name:d.name,opening_balance:d.opening_balance,created_by:user.id}));form.reset();await loadBdtSettlement();msg('Settlement person added.')}catch(x){msg('Save error: '+x.message,true)}});
